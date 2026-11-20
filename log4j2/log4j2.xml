@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Sample Log4j2 configuration that sends to LogCreel.
+
+  Put this file and LogCreelLayout.json on the classpath and start the JVM with
+
+    -Dlogcreel.project=<project> -Dlogcreel.node=<node>
+
+  Optional: -Dlogcreel.run=<name> keeps parallel executions of one project
+  apart, -Dlogcreel.service=<name> sets service.name.
+
+  Needs log4j-core and log4j-layout-template-json.
+-->
+<Configuration status="WARN">
+  <Appenders>
+    <Console name="Console" target="SYSTEM_OUT">
+      <PatternLayout pattern="%d{HH:mm:ss.SSS} %-5level [%t] %logger{36} - %msg%n"/>
+    </Console>
+    <Socket name="LogCreel" host="127.0.0.1" port="9514" protocol="TCP"
+            immediateFail="false" reconnectionDelayMillis="2000">
+      <JsonTemplateLayout eventTemplateUri="classpath:LogCreelLayout.json">
+        <EventTemplateAdditionalField key="logcreel.project" format="JSON" value='"${sys:logcreel.project:-}"'/>
+        <EventTemplateAdditionalField key="logcreel.node" format="JSON" value='"${sys:logcreel.node:-}"'/>
+        <EventTemplateAdditionalField key="logcreel.run" format="JSON" value='"${sys:logcreel.run:-}"'/>
+        <EventTemplateAdditionalField key="service.name" format="JSON" value='"${sys:logcreel.service:-}"'/>
+      </JsonTemplateLayout>
+    </Socket>
+  </Appenders>
+  <Loggers>
+    <Root level="info">
+      <AppenderRef ref="Console"/>
+      <AppenderRef ref="LogCreel"/>
+    </Root>
+  </Loggers>
+</Configuration>
