@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  The Logback configuration of the real-sender test (specification §9.1):
+  logstash-logback-encoder's LogstashTcpSocketAppender with its default
+  LogstashEncoder, one JSON object per line, sent to LogCreel. The
+  project and the node are given as the encoder's customFields, read
+  from system properties set at JVM start.
+-->
+<configuration>
+  <appender name="LogCreel" class="net.logstash.logback.appender.LogstashTcpSocketAppender">
+    <destination>127.0.0.1:9514</destination>
+    <encoder class="net.logstash.logback.encoder.LogstashEncoder">
+      <customFields>{"logcreel.project":"${logcreel.project}","logcreel.node":"${logcreel.node}"}</customFields>
+    </encoder>
+  </appender>
+
+  <root level="INFO">
+    <appender-ref ref="LogCreel"/>
+  </root>
+</configuration>

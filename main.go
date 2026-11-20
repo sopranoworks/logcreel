@@ -43,7 +43,7 @@ func run(args []string, getenv func(string) string, stderr io.Writer, stop <-cha
 		fmt.Fprintf(stderr, "logcreel: %v\n", err)
 		return 1
 	}
-	d, err := daemon.Start(cfg)
+	d, err := daemon.StartWith(cfg, stderr)
 	if err != nil {
 		fmt.Fprintf(stderr, "logcreel: %v\n", err)
 		return 1

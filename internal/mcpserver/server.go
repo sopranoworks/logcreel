@@ -17,22 +17,25 @@ import (
 
 	"github.com/sopranoworks/logcreel/internal/config"
 	"github.com/sopranoworks/logcreel/internal/store"
+	"github.com/sopranoworks/logcreel/internal/usagelog"
 )
 
 // Version is reported to MCP clients.
 const Version = "0.0.0"
 
 type server struct {
-	st  *store.Store
-	out config.Output
+	st    *store.Store
+	out   config.Output
+	usage *usagelog.Log
 }
 
 // NewHandler returns the Streamable HTTP handler for the MCP endpoint.
-func NewHandler(st *store.Store, out config.Output) http.Handler {
-	s := &server{st: st, out: out}
+// Every tool call is recorded in usage, which may be nil (§11).
+func NewHandler(st *store.Store, out config.Output, usage *usagelog.Log) http.Handler {
+	s := &server{st: st, out: out, usage: usage}
 	srv := mcp.NewServer(&mcp.Implementation{Name: "logcreel", Version: Version}, nil)
 	for _, t := range s.tools() {
-		srv.AddTool(&mcp.Tool{Name: t.name, Description: t.desc, InputSchema: t.schema}, wrap(t.run))
+		srv.AddTool(&mcp.Tool{Name: t.name, Description: t.desc, InputSchema: t.schema}, s.wrap(t.name, t.run))
 	}
 	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, nil)
 }
@@ -41,22 +44,57 @@ type tool struct {
 	name   string
 	desc   string
 	schema map[string]any
-	run    func(ctx context.Context, args json.RawMessage) (string, error)
+	run    toolFunc
 }
 
+// toolFunc answers one call. It records in seen the project and run the
+// call resolved to.
+type toolFunc func(ctx context.Context, args json.RawMessage, seen *store.Resolved) (string, error)
+
 // wrap turns a tool function into a handler whose result is one text
-// block; an error becomes a single line beginning "error:".
-func wrap(run func(context.Context, json.RawMessage) (string, error)) mcp.ToolHandler {
+// block; an error becomes a single line beginning "error:". When the
+// call returns it is recorded in the usage log (§11).
+func (s *server) wrap(name string, run toolFunc) mcp.ToolHandler {
 	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		text, err := run(ctx, req.Params.Arguments)
+		start := time.Now()
+		var seen store.Resolved
+		text, err := run(ctx, req.Params.Arguments, &seen)
 		if err != nil {
 			text = "error: " + oneLine(err.Error())
+		}
+		if s.usage != nil {
+			rec := usagelog.Record{
+				Time:     usagelog.Stamp(start),
+				Tool:     name,
+				Args:     req.Params.Arguments,
+				Project:  orNull(seen.Project),
+				Run:      orNull(seen.Run),
+				Error:    err != nil,
+				OutBytes: len(text),
+				OutLines: strings.Count(text, "\n") + 1,
+				MS:       time.Since(start).Milliseconds(),
+			}
+			if req.Session != nil {
+				rec.Session = req.Session.ID()
+				if init := req.Session.InitializeParams(); init != nil && init.ClientInfo != nil {
+					rec.Client = init.ClientInfo.Name + " " + init.ClientInfo.Version
+				}
+			}
+			s.usage.Write(rec)
 		}
 		return &mcp.CallToolResult{
 			Content: []mcp.Content{&mcp.TextContent{Text: text}},
 			IsError: err != nil,
 		}, nil
 	}
+}
+
+// orNull is a name for the usage log: null when there is none.
+func orNull(name string) *string {
+	if name == "" {
+		return nil
+	}
+	return &name
 }
 
 // decode reads tool arguments strictly: unknown parameters are errors.
@@ -79,8 +117,8 @@ type common struct {
 	ServiceName string   `json:"service_name"`
 }
 
-func (c common) sel() store.Sel {
-	return store.Sel{Project: c.ProjectID, Run: c.RunID, Nodes: c.Nodes, Service: c.ServiceName}
+func (c common) sel(seen *store.Resolved) store.Sel {
+	return store.Sel{Project: c.ProjectID, Run: c.RunID, Nodes: c.Nodes, Service: c.ServiceName, Seen: seen}
 }
 
 func optInt(v *int, def int, name string, min int) (int, error) {
@@ -151,7 +189,7 @@ func matcher(minLevel, traceID string, pattern *string, regex bool) (func(*store
 	}, nil
 }
 
-func (s *server) listRuns(_ context.Context, raw json.RawMessage) (string, error) {
+func (s *server) listRuns(_ context.Context, raw json.RawMessage, seen *store.Resolved) (string, error) {
 	var a struct {
 		ProjectID string `json:"project_id"`
 	}
@@ -161,6 +199,9 @@ func (s *server) listRuns(_ context.Context, raw json.RawMessage) (string, error
 	groups, err := s.st.RunsByProject(a.ProjectID)
 	if err != nil {
 		return "", err
+	}
+	if a.ProjectID != "" {
+		seen.Project = a.ProjectID
 	}
 	if len(groups) == 0 {
 		return "no projects are held", nil
@@ -176,7 +217,7 @@ func (s *server) listRuns(_ context.Context, raw json.RawMessage) (string, error
 	return strings.TrimRight(b.String(), "\n"), nil
 }
 
-func (s *server) startNewRun(_ context.Context, raw json.RawMessage) (string, error) {
+func (s *server) startNewRun(_ context.Context, raw json.RawMessage, seen *store.Resolved) (string, error) {
 	var a struct {
 		ProjectID string `json:"project_id"`
 		Label     string `json:"label"`
@@ -188,10 +229,11 @@ func (s *server) startNewRun(_ context.Context, raw json.RawMessage) (string, er
 	if err != nil {
 		return "", err
 	}
+	*seen = store.Resolved{Project: r.Project, Run: r.ID}
 	return runHeader(r), nil
 }
 
-func (s *server) grepLogs(_ context.Context, raw json.RawMessage) (string, error) {
+func (s *server) grepLogs(_ context.Context, raw json.RawMessage, seen *store.Resolved) (string, error) {
 	var a struct {
 		common
 		MinLevel  string  `json:"min_level"`
@@ -216,7 +258,7 @@ func (s *server) grepLogs(_ context.Context, raw json.RawMessage) (string, error
 	if err != nil {
 		return "", err
 	}
-	f, err := s.st.Grep(a.sel(), store.Query{Match: match, NewerThan: a.NewerThan, Count: count})
+	f, err := s.st.Grep(a.sel(seen), store.Query{Match: match, NewerThan: a.NewerThan, Count: count})
 	if err != nil {
 		return "", err
 	}
@@ -226,7 +268,7 @@ func (s *server) grepLogs(_ context.Context, raw json.RawMessage) (string, error
 	return lines(runHeader(f.Run), entryLines(f.Entries), matchLine(f, a.NewerThan), note(f.Flowed)), nil
 }
 
-func (s *server) getLogDetail(_ context.Context, raw json.RawMessage) (string, error) {
+func (s *server) getLogDetail(_ context.Context, raw json.RawMessage, seen *store.Resolved) (string, error) {
 	var a struct {
 		ProjectID string `json:"project_id"`
 		RunID     string `json:"run_id"`
@@ -241,14 +283,14 @@ func (s *server) getLogDetail(_ context.Context, raw json.RawMessage) (string, e
 	if *a.LogID < 1 {
 		return "", errors.New("log_id must be at least 1")
 	}
-	r, e, err := s.st.Detail(a.ProjectID, a.RunID, uint64(*a.LogID))
+	r, e, err := s.st.DetailOf(store.Sel{Project: a.ProjectID, Run: a.RunID, Seen: seen}, uint64(*a.LogID))
 	if err != nil {
 		return "", err
 	}
 	return runHeader(r) + "\n" + detail(e), nil
 }
 
-func (s *server) getSurroundingLogs(_ context.Context, raw json.RawMessage) (string, error) {
+func (s *server) getSurroundingLogs(_ context.Context, raw json.RawMessage, seen *store.Resolved) (string, error) {
 	var a struct {
 		common
 		Around *int64 `json:"around"`
@@ -269,14 +311,14 @@ func (s *server) getSurroundingLogs(_ context.Context, raw json.RawMessage) (str
 	if err != nil {
 		return "", err
 	}
-	f, err := s.st.Surrounding(a.sel(), *a.Around, before, after)
+	f, err := s.st.Surrounding(a.sel(seen), *a.Around, before, after)
 	if err != nil {
 		return "", err
 	}
 	return lines(runHeader(f.Run), entryLines(f.Entries), note(f.Flowed)), nil
 }
 
-func (s *server) waitForLog(ctx context.Context, raw json.RawMessage) (string, error) {
+func (s *server) waitForLog(ctx context.Context, raw json.RawMessage, seen *store.Resolved) (string, error) {
 	var a struct {
 		common
 		MinLevel       string  `json:"min_level"`
@@ -302,7 +344,7 @@ func (s *server) waitForLog(ctx context.Context, raw json.RawMessage) (string, e
 		secs = s.out.WaitTimeoutMaxSeconds
 	}
 	start := time.Now()
-	r, e, err := s.st.Wait(ctx, a.sel(), match, time.Duration(secs)*time.Second)
+	r, e, err := s.st.Wait(ctx, a.sel(seen), match, time.Duration(secs)*time.Second)
 	if err != nil {
 		return "", err
 	}

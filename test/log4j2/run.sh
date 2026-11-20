@@ -4,8 +4,10 @@
 # Two throwaway containers share one network namespace, so the JVMs reach
 # LogCreel on 127.0.0.1:9514 exactly as the sample log4j2.xml says:
 #
-#   daemon  builds LogCreel from this repository and runs it with no
-#           configuration file, then runs the Go test that asks it over MCP
+#   daemon  builds LogCreel from this repository and runs it with a
+#           configuration file that sets only usage_log.path (to a file
+#           inside the container), then runs the Go test that asks it
+#           over MCP, and prints the usage log of those calls
 #   jvm     downloads the Log4j2 jars, compiles OrderDemo.java and runs it
 #           with the shipped LogCreelLayout.json and log4j2.xml
 #
@@ -41,7 +43,9 @@ daemon_id=$(docker run -d --name "$daemon" -v "$repo:/repo:ro" -w /repo \
 echo "daemon container id: $daemon_id"
 docker exec "$daemon" go version
 docker exec "$daemon" go build -o /tmp/logcreel .
-docker exec -d "$daemon" sh -c '/tmp/logcreel >/tmp/logcreel.log 2>&1'
+docker exec "$daemon" sh -c 'printf "usage_log:\n  path: \"/tmp/logcreel-state/usage.jsonl\"\n" >/tmp/logcreel.yaml'
+docker exec "$daemon" cat /tmp/logcreel.yaml
+docker exec -d "$daemon" sh -c '/tmp/logcreel --config /tmp/logcreel.yaml >/tmp/logcreel.log 2>&1'
 docker exec "$daemon" sh -c '
     for i in $(seq 100); do
         grep -q "receiving logs" /tmp/logcreel.log 2>/dev/null && exit 0
@@ -63,4 +67,6 @@ fi
 
 echo "== asking LogCreel over MCP"
 docker exec "$daemon" go test -tags log4j2 -count=1 -v ./test/log4j2/
+echo "== usage log (/tmp/logcreel-state/usage.jsonl in the daemon container)"
+docker exec "$daemon" cat /tmp/logcreel-state/usage.jsonl
 echo "== PASS: real Log4j2 sender"

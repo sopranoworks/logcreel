@@ -40,7 +40,8 @@ logcreel: config /home/me/.config/logcreel/config.yaml; receiving logs on 127.0.
 | Log input | TCP `127.0.0.1:9514`, newline-delimited JSON |
 | MCP | Streamable HTTP, `http://127.0.0.1:9515/mcp` |
 
-Both listeners bind to loopback only. Stop the daemon with Ctrl-C or
+Both listeners bind to loopback by default, the usual case: LogCreel and
+the JVMs on one development machine. Stop the daemon with Ctrl-C or
 `SIGTERM`.
 
 ## Configuration
@@ -72,12 +73,16 @@ storage:
 output:
   wait_timeout_max_seconds: 300
 
+usage_log:
+  path: "~/.local/state/logcreel/usage.jsonl"   # "" turns the log off
+  max_bytes: 10485760                            # rotate past this size (10 MiB)
+
 json_mapping:
   timestamp:     ["@timestamp", "timestamp", "time"]
   level:         ["log.level", "level", "severity"]
   message:       ["message", "msg"]
-  logger:        ["log.logger", "logger", "loggerName"]
-  thread:        ["process.thread.name", "thread", "threadName"]
+  logger:        ["log.logger", "logger", "loggerName", "logger_name"]
+  thread:        ["process.thread.name", "thread", "threadName", "thread_name"]
   service_name:  ["service.name", "serviceName", "app"]
   project_id:    ["logcreel.project", "projectId", "project.id"]
   node_id:       ["logcreel.node", "nodeId", "node.id"]
@@ -85,8 +90,16 @@ json_mapping:
   trace_id:      ["trace.id", "traceId", "correlationId"]
   error_type:    ["error.type", "exception.class"]
   error_message: ["error.message", "exception.message"]
-  stack_trace:   ["error.stack_trace", "stackTrace", "exception.stacktrace"]
+  stack_trace:   ["error.stack_trace", "stackTrace", "exception.stacktrace", "stack_trace"]
 ```
+
+`tcp_listen_addr` and `mcp_http_addr` may be any address, for processes
+LogCreel cannot run beside: on a machine with few resources, in
+containers, on another host. LogCreel has no authentication and no
+encryption: on an address that is not loopback, anyone who can reach it
+can send logs and use the tools. That is your responsibility. At start
+LogCreel warns once on standard error about each listen address that is
+not loopback; it does not refuse it.
 
 `json_mapping` says where each field is found in a log line. Each entry
 is a list of candidate keys tried in order. A candidate containing dots
@@ -140,6 +153,30 @@ these, because threads without the MDC value would split a run.
 
 If an application already has a `log4j2.xml`, copy the `<Socket>`
 appender from the sample into it and reference it from the loggers.
+
+### Logback
+
+A JVM that logs through Logback can send to LogCreel with
+[`logstash-logback-encoder`](https://github.com/logfellow/logstash-logback-encoder):
+its `LogstashTcpSocketAppender` with the default `LogstashEncoder` sends
+one JSON object per line. The names it gives its fields (`@timestamp`,
+`level`, `message`, `logger_name`, `thread_name`, `stack_trace`) are
+among the default candidates, so `json_mapping` needs no change.
+`logcreel.project`, `logcreel.node` and, if used, `logcreel.run` and
+`service.name` are given as the encoder's `customFields`:
+
+```xml
+<appender name="LogCreel" class="net.logstash.logback.appender.LogstashTcpSocketAppender">
+  <destination>127.0.0.1:9514</destination>
+  <encoder class="net.logstash.logback.encoder.LogstashEncoder">
+    <customFields>{"logcreel.project":"${logcreel.project}","logcreel.node":"${logcreel.node}"}</customFields>
+  </encoder>
+</appender>
+```
+
+`LogstashEncoder` sends no separate exception type and message: an
+entry's line takes what follows `!` from the first line of the stack
+trace.
 
 ## Register it with an MCP client
 
@@ -304,17 +341,58 @@ r1  2026-11-19 11:58:46  closed  auto  812 entries  last #1050  node-a,node-b  "
 `matched run r2 elapsed 153ms` followed by the entry line, or
 `timeout after 30s elapsed 30001ms`.
 
+## Usage log
+
+Every tool call is recorded, so that how agents use the tools can be
+read afterwards. The log is for the operator: no tool reads it, and it
+changes nothing an agent sees.
+
+It is written to `~/.local/state/logcreel/usage.jsonl`
+(`usage_log.path`; `~` is the home directory, and the directory is
+created if missing). One JSON object per line is appended when a call
+returns:
+
+```json
+{"time":"2026-11-20T10:00:01.234+09:00","session":"…","client":"claude-code 2.1.306","tool":"grep_logs","args":{"min_level":"ERROR","pattern":"ConnectException"},"project":"shop","run":"r3","error":false,"out_bytes":412,"out_lines":4,"ms":3}
+```
+
+| field | |
+|---|---|
+| `time` | when the call arrived, in the daemon's local time |
+| `session` | the MCP session id |
+| `client` | the client's name and version from its `initialize`, as given |
+| `tool` | the tool called |
+| `args` | the arguments as received, including any that were refused |
+| `project`, `run` | the project and run the call resolved to, `null` if it resolved to none |
+| `error` | whether the result was an `error:` line |
+| `out_bytes`, `out_lines` | the size of the text returned; the text itself is not recorded |
+| `ms` | wall time of the call; for `wait_for_log`, including the wait |
+
+When the file would exceed `usage_log.max_bytes` it is renamed to
+`<path>.1`, replacing any earlier one, and a new file is started. A
+failure to write the log never fails a call; it is reported once on
+standard error.
+
+To turn the log off:
+
+```yaml
+usage_log:
+  path: ""
+```
+
 ## Tests
 
 ```sh
 go vet ./...
 go test -race ./...
 sh test/log4j2/run.sh    # a real Log4j2 JVM sending to LogCreel, in Docker
+sh test/logback/run.sh   # a real Logback JVM sending to LogCreel, in Docker
 ```
 
-The last one needs Docker. It builds and runs LogCreel in one container
-and real Log4j2 JVMs, using the files in `log4j2/` unchanged, in another;
-both are removed when it ends.
+The last two need Docker. Each builds and runs LogCreel in one container
+and real JVMs in another: Log4j2 using the files in `log4j2/` unchanged,
+Logback using `logstash-logback-encoder` and `test/logback/logback.xml`.
+Both containers are removed when it ends.
 
 ## License
 

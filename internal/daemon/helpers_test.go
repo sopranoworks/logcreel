@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -33,6 +34,9 @@ func start(t *testing.T, mutate func(*config.Config)) *env {
 	cfg := config.Default()
 	cfg.Server.TCPListenAddr = "127.0.0.1:0"
 	cfg.Server.MCPHTTPAddr = "127.0.0.1:0"
+	// The default usage log is in the user's state directory; a test
+	// never writes there.
+	cfg.UsageLog.Path = filepath.Join(t.TempDir(), "usage.jsonl")
 	if mutate != nil {
 		mutate(cfg)
 	}

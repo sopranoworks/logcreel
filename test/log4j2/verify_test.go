@@ -14,8 +14,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// The daemon under test runs with no configuration file: the default
-// addresses and the default json_mapping.
+// The daemon under test runs with a configuration file that sets only
+// usage_log.path: the default addresses and the default json_mapping.
 const endpoint = "http://127.0.0.1:9515/mcp"
 
 type agent struct {

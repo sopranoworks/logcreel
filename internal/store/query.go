@@ -40,6 +40,24 @@ type Sel struct {
 	Run     string
 	Nodes   []string
 	Service string
+
+	// Seen, if not nil, receives the project and run the call resolved
+	// to (§11).
+	Seen *Resolved
+}
+
+// Resolved names the project and the run a call resolved to; a field is
+// empty where the call resolved to none.
+type Resolved struct {
+	Project string
+	Run     string
+}
+
+// saw records what the call resolved to so far.
+func (sel *Sel) saw(project, run string) {
+	if sel.Seen != nil {
+		*sel.Seen = Resolved{Project: project, Run: run}
+	}
 }
 
 func (sel *Sel) filter() func(*Entry) bool {
@@ -284,17 +302,19 @@ type Found struct {
 
 // snapshot applies §5.3 and returns the run's held entries in log_id
 // order.
-func (s *Store) snapshot(project, runID string) (RunInfo, []*Entry, error) {
-	p, err := s.project(project)
+func (s *Store) snapshot(sel *Sel) (RunInfo, []*Entry, error) {
+	p, err := s.project(sel.Project)
 	if err != nil {
 		return RunInfo{}, nil, err
 	}
+	sel.saw(p.name, "")
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	run, err := p.pick(runID)
+	run, err := p.pick(sel.Run)
 	if err != nil {
 		return RunInfo{}, nil, err
 	}
+	sel.saw(p.name, run.id)
 	return run.info(), run.heldEntries(), nil
 }
 
@@ -314,7 +334,7 @@ type Query struct {
 // them, or with NewerThan the first Count above it. What was searched is
 // log_ids 1, or NewerThan + 1, up to the run's last.
 func (s *Store) Grep(sel Sel, q Query) (Found, error) {
-	run, es, err := s.snapshot(sel.Project, sel.Run)
+	run, es, err := s.snapshot(&sel)
 	if err != nil {
 		return Found{}, err
 	}
@@ -383,16 +403,23 @@ func (r *Run) find(id uint64) *Entry {
 
 // Detail serves get_log_detail.
 func (s *Store) Detail(project, runID string, id uint64) (RunInfo, *Entry, error) {
-	p, err := s.project(project)
+	return s.DetailOf(Sel{Project: project, Run: runID}, id)
+}
+
+// DetailOf is Detail for a selection; only its project and run are used.
+func (s *Store) DetailOf(sel Sel, id uint64) (RunInfo, *Entry, error) {
+	p, err := s.project(sel.Project)
 	if err != nil {
 		return RunInfo{}, nil, err
 	}
+	sel.saw(p.name, "")
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	run, err := p.pick(runID)
+	run, err := p.pick(sel.Run)
 	if err != nil {
 		return RunInfo{}, nil, err
 	}
+	sel.saw(p.name, run.id)
 	e := run.find(id)
 	if e == nil {
 		if id > run.lastID {
@@ -411,7 +438,7 @@ func (s *Store) Detail(project, runID string, id uint64) (RunInfo, *Entry, error
 // fewer than before were found) to the highest returned above it (the
 // run's last if fewer than after were found).
 func (s *Store) Surrounding(sel Sel, around int64, before, after int) (Found, error) {
-	run, es, err := s.snapshot(sel.Project, sel.Run)
+	run, es, err := s.snapshot(&sel)
 	if err != nil {
 		return Found{}, err
 	}
@@ -468,6 +495,7 @@ func (s *Store) Wait(ctx context.Context, sel Sel, match func(*Entry) bool, time
 	if err != nil {
 		return RunInfo{}, nil, err
 	}
+	sel.saw(p.name, "")
 	var target *Run
 	after := -1 // with no target yet: wait for a run started after this one
 	p.mu.RLock()
@@ -499,6 +527,7 @@ func (s *Store) Wait(ctx context.Context, sel Sel, match func(*Entry) bool, time
 				return RunInfo{}, nil, err
 			}
 			target, after, cursor = nil, -1, 0
+			sel.saw(p.name, "")
 			continue
 		}
 		if target == nil {
@@ -520,6 +549,7 @@ func (s *Store) Wait(ctx context.Context, sel Sel, match func(*Entry) bool, time
 			i := sort.Search(len(g), func(i int) bool { return g[i].id > cursor })
 			fresh = append(fresh, g[i:]...)
 			info = target.info()
+			sel.saw(p.name, target.id)
 		}
 		ch := p.notify
 		p.waiters.Add(1)

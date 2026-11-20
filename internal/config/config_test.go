@@ -22,13 +22,14 @@ func TestDefaultsWithNoFile(t *testing.T) {
 			GeneralTTL: Duration(time.Hour), ErrorTTL: Duration(6 * time.Hour),
 			EmptyProjectRelease: Duration(30 * time.Minute), ContextBefore: 30, ContextAfter: 5,
 		},
-		Output: Output{WaitTimeoutMaxSeconds: 300},
+		Output:   Output{WaitTimeoutMaxSeconds: 300},
+		UsageLog: UsageLog{Path: "~/.local/state/logcreel/usage.jsonl", MaxBytes: 10485760},
 		Mapping: Mapping{
 			Timestamp:    []string{"@timestamp", "timestamp", "time"},
 			Level:        []string{"log.level", "level", "severity"},
 			Message:      []string{"message", "msg"},
-			Logger:       []string{"log.logger", "logger", "loggerName"},
-			Thread:       []string{"process.thread.name", "thread", "threadName"},
+			Logger:       []string{"log.logger", "logger", "loggerName", "logger_name"},
+			Thread:       []string{"process.thread.name", "thread", "threadName", "thread_name"},
 			ServiceName:  []string{"service.name", "serviceName", "app"},
 			ProjectID:    []string{"logcreel.project", "projectId", "project.id"},
 			NodeID:       []string{"logcreel.node", "nodeId", "node.id"},
@@ -36,7 +37,7 @@ func TestDefaultsWithNoFile(t *testing.T) {
 			TraceID:      []string{"trace.id", "traceId", "correlationId"},
 			ErrorType:    []string{"error.type", "exception.class"},
 			ErrorMessage: []string{"error.message", "exception.message"},
-			StackTrace:   []string{"error.stack_trace", "stackTrace", "exception.stacktrace"},
+			StackTrace:   []string{"error.stack_trace", "stackTrace", "exception.stacktrace", "stack_trace"},
 		},
 	}
 	if !reflect.DeepEqual(cfg, want) {
@@ -89,12 +90,16 @@ storage:
 output:
   wait_timeout_max_seconds: 300
 
+usage_log:
+  path: "~/.local/state/logcreel/usage.jsonl"   # "" turns the log off
+  max_bytes: 10485760                            # rotate past this size (10 MiB)
+
 json_mapping:
   timestamp:     ["@timestamp", "timestamp", "time"]
   level:         ["log.level", "level", "severity"]
   message:       ["message", "msg"]
-  logger:        ["log.logger", "logger", "loggerName"]
-  thread:        ["process.thread.name", "thread", "threadName"]
+  logger:        ["log.logger", "logger", "loggerName", "logger_name"]
+  thread:        ["process.thread.name", "thread", "threadName", "thread_name"]
   service_name:  ["service.name", "serviceName", "app"]
   project_id:    ["logcreel.project", "projectId", "project.id"]
   node_id:       ["logcreel.node", "nodeId", "node.id"]
@@ -102,7 +107,7 @@ json_mapping:
   trace_id:      ["trace.id", "traceId", "correlationId"]
   error_type:    ["error.type", "exception.class"]
   error_message: ["error.message", "exception.message"]
-  stack_trace:   ["error.stack_trace", "stackTrace", "exception.stacktrace"]
+  stack_trace:   ["error.stack_trace", "stackTrace", "exception.stacktrace", "stack_trace"]
 `
 
 func write(t *testing.T, content string) string {
@@ -180,8 +185,6 @@ func TestLoadRejects(t *testing.T) {
 		"bad duration":       "storage:\n  general_ttl: \"soon\"\n",
 		"zero bucket":        "storage:\n  general_bucket_bytes: 0\n",
 		"negative context":   "storage:\n  context_before: -1\n",
-		"not loopback":       "server:\n  tcp_listen_addr: \"0.0.0.0:9514\"\n",
-		"not loopback (mcp)": "server:\n  mcp_http_addr: \"192.168.1.10:9515\"\n",
 		"endpoint without /": "server:\n  mcp_endpoint: \"mcp\"\n",
 		"not yaml":           "server: [1, 2\n",
 	} {
@@ -199,5 +202,50 @@ func TestSummaryStacktraceLinesIsRefused(t *testing.T) {
 	_, err := Load(write(t, "output:\n  summary_stacktrace_lines: 5\n  wait_timeout_max_seconds: 300\n"))
 	if err == nil || !strings.Contains(err.Error(), "summary_stacktrace_lines") {
 		t.Errorf("error = %v, want one naming summary_stacktrace_lines", err)
+	}
+}
+
+// §2, §3: a listen address may be any address; loopback is the default,
+// not a restriction.
+func TestLoadAcceptsAnyListenAddress(t *testing.T) {
+	for name, c := range map[string]struct {
+		content string
+		addr    func(*Config) string
+		want    string
+	}{
+		"not loopback":       {"server:\n  tcp_listen_addr: \"0.0.0.0:9514\"\n", func(c *Config) string { return c.Server.TCPListenAddr }, "0.0.0.0:9514"},
+		"not loopback (mcp)": {"server:\n  mcp_http_addr: \"192.168.1.10:9515\"\n", func(c *Config) string { return c.Server.MCPHTTPAddr }, "192.168.1.10:9515"},
+	} {
+		cfg, err := Load(write(t, c.content))
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+		} else if got := c.addr(cfg); got != c.want {
+			t.Errorf("%s: loaded %q, want %q", name, got, c.want)
+		}
+	}
+}
+
+// §3: the usage_log keys. A file may set either; "" for the path is
+// kept as it is (it turns the log off).
+func TestLoadUsageLog(t *testing.T) {
+	cfg, err := Load(write(t, "usage_log:\n  path: \"/var/tmp/usage.jsonl\"\n  max_bytes: 4096\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (UsageLog{Path: "/var/tmp/usage.jsonl", MaxBytes: 4096}); cfg.UsageLog != want {
+		t.Errorf("usage_log = %+v, want %+v", cfg.UsageLog, want)
+	}
+	cfg, err = Load(write(t, "usage_log:\n  path: \"\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (UsageLog{Path: "", MaxBytes: 10485760}); cfg.UsageLog != want {
+		t.Errorf("usage_log = %+v, want %+v", cfg.UsageLog, want)
+	}
+	if _, err := Load(write(t, "usage_log:\n  no_such_option: 1\n")); err == nil {
+		t.Error("an unknown usage_log key was accepted")
+	}
+	if _, err := Load(write(t, "usage_log:\n  max_bytes: 0\n")); err == nil || !strings.Contains(err.Error(), "usage_log.max_bytes") {
+		t.Errorf("max_bytes 0: error = %v", err)
 	}
 }

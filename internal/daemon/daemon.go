@@ -5,15 +5,18 @@ package daemon
 import (
 	"bufio"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"sync"
 	"time"
 
 	"github.com/sopranoworks/logcreel/internal/config"
 	"github.com/sopranoworks/logcreel/internal/mcpserver"
 	"github.com/sopranoworks/logcreel/internal/store"
+	"github.com/sopranoworks/logcreel/internal/usagelog"
 )
 
 // sweepInterval is the period of the TTL and empty-project sweep.
@@ -26,10 +29,11 @@ const headKeep = 256
 type Daemon struct {
 	Store *store.Store
 
-	cfg  *config.Config
-	tcp  net.Listener
-	web  net.Listener
-	http *http.Server
+	cfg   *config.Config
+	tcp   net.Listener
+	web   net.Listener
+	http  *http.Server
+	usage *usagelog.Log
 
 	mu    sync.Mutex
 	conns map[net.Conn]struct{}
@@ -39,10 +43,26 @@ type Daemon struct {
 	wg    sync.WaitGroup
 }
 
-// Start binds both listeners and begins serving.
+// Start binds both listeners and begins serving. Warnings go to the
+// process's standard error.
 func Start(cfg *config.Config) (*Daemon, error) {
+	return StartWith(cfg, os.Stderr)
+}
+
+// StartWith is Start with the daemon's standard error given. Each
+// listen address that is not loopback is warned about once (§2), and a
+// failure to write the usage log is reported once (§11).
+func StartWith(cfg *config.Config, stderr io.Writer) (*Daemon, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
+	}
+	for _, a := range []struct{ name, addr string }{
+		{"server.tcp_listen_addr", cfg.Server.TCPListenAddr},
+		{"server.mcp_http_addr", cfg.Server.MCPHTTPAddr},
+	} {
+		if !isLoopback(a.addr) {
+			fmt.Fprintf(stderr, "logcreel: warning: %s %q is not a loopback address: LogCreel has no authentication and no encryption, so anyone who can reach it can send logs and use the tools\n", a.name, a.addr)
+		}
 	}
 	tcp, err := net.Listen("tcp", cfg.Server.TCPListenAddr)
 	if err != nil {
@@ -58,11 +78,12 @@ func Start(cfg *config.Config) (*Daemon, error) {
 		cfg:   cfg,
 		tcp:   tcp,
 		web:   web,
+		usage: usagelog.New(cfg.UsageLog, stderr),
 		conns: map[net.Conn]struct{}{},
 		done:  make(chan struct{}),
 	}
 	mux := http.NewServeMux()
-	mux.Handle(cfg.Server.MCPEndpoint, mcpserver.NewHandler(d.Store, cfg.Output))
+	mux.Handle(cfg.Server.MCPEndpoint, mcpserver.NewHandler(d.Store, cfg.Output, d.usage))
 	d.http = &http.Server{Handler: mux}
 
 	d.wg.Add(3)
@@ -70,6 +91,20 @@ func Start(cfg *config.Config) (*Daemon, error) {
 	go func() { defer d.wg.Done(); d.accept() }()
 	go func() { defer d.wg.Done(); d.sweep() }()
 	return d, nil
+}
+
+// isLoopback reports whether a listen address binds to the loopback
+// interface only.
+func isLoopback(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // TCPAddr is the address the log receiver is bound to.
@@ -94,6 +129,7 @@ func (d *Daemon) Close() {
 		d.mu.Unlock()
 	})
 	d.wg.Wait()
+	d.usage.Close()
 }
 
 func (d *Daemon) sweep() {

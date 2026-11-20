@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,13 +36,15 @@ func (d *Duration) UnmarshalYAML(n *yaml.Node) error {
 
 // Config is the whole configuration file.
 type Config struct {
-	Server  Server  `yaml:"server"`
-	Storage Storage `yaml:"storage"`
-	Output  Output  `yaml:"output"`
-	Mapping Mapping `yaml:"json_mapping"`
+	Server   Server   `yaml:"server"`
+	Storage  Storage  `yaml:"storage"`
+	Output   Output   `yaml:"output"`
+	UsageLog UsageLog `yaml:"usage_log"`
+	Mapping  Mapping  `yaml:"json_mapping"`
 }
 
-// Server holds the listener settings.
+// Server holds the listener settings. Any listen address is accepted;
+// loopback is only the default (§2).
 type Server struct {
 	TCPListenAddr string `yaml:"tcp_listen_addr"`
 	MCPHTTPAddr   string `yaml:"mcp_http_addr"`
@@ -65,6 +66,12 @@ type Storage struct {
 // Output holds the output settings.
 type Output struct {
 	WaitTimeoutMaxSeconds int `yaml:"wait_timeout_max_seconds"`
+}
+
+// UsageLog holds the settings of the usage log of tool calls (§11).
+type UsageLog struct {
+	Path     string `yaml:"path"`      // "" turns the log off; a leading ~ is the home directory
+	MaxBytes int64  `yaml:"max_bytes"` // the file is rotated to <path>.1 past this size
 }
 
 // Mapping lists, per field, the JSON keys tried in order.
@@ -90,8 +97,8 @@ func DefaultMapping() Mapping {
 		Timestamp:    []string{"@timestamp", "timestamp", "time"},
 		Level:        []string{"log.level", "level", "severity"},
 		Message:      []string{"message", "msg"},
-		Logger:       []string{"log.logger", "logger", "loggerName"},
-		Thread:       []string{"process.thread.name", "thread", "threadName"},
+		Logger:       []string{"log.logger", "logger", "loggerName", "logger_name"},
+		Thread:       []string{"process.thread.name", "thread", "threadName", "thread_name"},
 		ServiceName:  []string{"service.name", "serviceName", "app"},
 		ProjectID:    []string{"logcreel.project", "projectId", "project.id"},
 		NodeID:       []string{"logcreel.node", "nodeId", "node.id"},
@@ -99,7 +106,7 @@ func DefaultMapping() Mapping {
 		TraceID:      []string{"trace.id", "traceId", "correlationId"},
 		ErrorType:    []string{"error.type", "exception.class"},
 		ErrorMessage: []string{"error.message", "exception.message"},
-		StackTrace:   []string{"error.stack_trace", "stackTrace", "exception.stacktrace"},
+		StackTrace:   []string{"error.stack_trace", "stackTrace", "exception.stacktrace", "stack_trace"},
 	}
 }
 
@@ -123,6 +130,10 @@ func Default() *Config {
 		},
 		Output: Output{
 			WaitTimeoutMaxSeconds: 300,
+		},
+		UsageLog: UsageLog{
+			Path:     "~/.local/state/logcreel/usage.jsonl",
+			MaxBytes: 10 << 20,
 		},
 		Mapping: DefaultMapping(),
 	}
@@ -168,14 +179,6 @@ func Load(path string) (*Config, error) {
 
 // Validate reports the first setting that cannot be used.
 func (c *Config) Validate() error {
-	for _, a := range []struct{ name, addr string }{
-		{"server.tcp_listen_addr", c.Server.TCPListenAddr},
-		{"server.mcp_http_addr", c.Server.MCPHTTPAddr},
-	} {
-		if err := checkLoopback(a.addr); err != nil {
-			return fmt.Errorf("%s: %w", a.name, err)
-		}
-	}
 	if !strings.HasPrefix(c.Server.MCPEndpoint, "/") {
 		return errors.New("server.mcp_endpoint: must begin with /")
 	}
@@ -191,6 +194,7 @@ func (c *Config) Validate() error {
 		{"storage.error_ttl", int64(s.ErrorTTL)},
 		{"storage.empty_project_release", int64(s.EmptyProjectRelease)},
 		{"output.wait_timeout_max_seconds", int64(c.Output.WaitTimeoutMaxSeconds)},
+		{"usage_log.max_bytes", c.UsageLog.MaxBytes},
 	} {
 		if v.n <= 0 {
 			return fmt.Errorf("%s: must be greater than zero", v.name)
@@ -206,22 +210,6 @@ func (c *Config) Validate() error {
 		if v.n < 0 {
 			return fmt.Errorf("%s: must not be negative", v.name)
 		}
-	}
-	return nil
-}
-
-// checkLoopback accepts only addresses that bind to the loopback interface.
-func checkLoopback(addr string) error {
-	host, _, err := net.SplitHostPort(addr)
-	if err != nil {
-		return err
-	}
-	if host == "localhost" {
-		return nil
-	}
-	ip := net.ParseIP(host)
-	if ip == nil || !ip.IsLoopback() {
-		return fmt.Errorf("%q is not a loopback address", addr)
 	}
 	return nil
 }
