@@ -1,0 +1,203 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+// §3: a missing file means all defaults.
+func TestDefaultsWithNoFile(t *testing.T) {
+	cfg, err := Load(filepath.Join(t.TempDir(), "no-such-dir", "config.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := &Config{
+		Server: Server{TCPListenAddr: "127.0.0.1:9514", MCPHTTPAddr: "127.0.0.1:9515", MCPEndpoint: "/mcp"},
+		Storage: Storage{
+			GeneralBucketBytes: 67108864, ErrorBucketBytes: 16777216, GlobalLimitBytes: 536870912,
+			GeneralTTL: Duration(time.Hour), ErrorTTL: Duration(6 * time.Hour),
+			EmptyProjectRelease: Duration(30 * time.Minute), ContextBefore: 30, ContextAfter: 5,
+		},
+		Output: Output{WaitTimeoutMaxSeconds: 300},
+		Mapping: Mapping{
+			Timestamp:    []string{"@timestamp", "timestamp", "time"},
+			Level:        []string{"log.level", "level", "severity"},
+			Message:      []string{"message", "msg"},
+			Logger:       []string{"log.logger", "logger", "loggerName"},
+			Thread:       []string{"process.thread.name", "thread", "threadName"},
+			ServiceName:  []string{"service.name", "serviceName", "app"},
+			ProjectID:    []string{"logcreel.project", "projectId", "project.id"},
+			NodeID:       []string{"logcreel.node", "nodeId", "node.id"},
+			RunID:        []string{"logcreel.run", "runId", "run.id"},
+			TraceID:      []string{"trace.id", "traceId", "correlationId"},
+			ErrorType:    []string{"error.type", "exception.class"},
+			ErrorMessage: []string{"error.message", "exception.message"},
+			StackTrace:   []string{"error.stack_trace", "stackTrace", "exception.stacktrace"},
+		},
+	}
+	if !reflect.DeepEqual(cfg, want) {
+		t.Errorf("defaults:\n got %+v\nwant %+v", cfg, want)
+	}
+}
+
+// §3: the path is ~/.config/logcreel/config.yaml, overridden by --config
+// or LOGCREEL_CONFIG.
+func TestPath(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	env := func(v string) func(string) string {
+		return func(k string) string {
+			if k == "LOGCREEL_CONFIG" {
+				return v
+			}
+			return ""
+		}
+	}
+	for _, c := range []struct{ flag, env, want string }{
+		{"", "", filepath.Join(home, ".config", "logcreel", "config.yaml")},
+		{"", "/from/env.yaml", "/from/env.yaml"},
+		{"/from/flag.yaml", "", "/from/flag.yaml"},
+		{"/from/flag.yaml", "/from/env.yaml", "/from/flag.yaml"},
+	} {
+		got, err := Path(c.flag, env(c.env))
+		if err != nil || got != c.want {
+			t.Errorf("Path(%q, env %q) = %q, %v; want %q", c.flag, c.env, got, err, c.want)
+		}
+	}
+}
+
+// The sample in §3 of the specification, verbatim, loads to the defaults.
+const specSample = `server:
+  tcp_listen_addr: "127.0.0.1:9514"
+  mcp_http_addr: "127.0.0.1:9515"
+  mcp_endpoint: "/mcp"
+
+storage:
+  general_bucket_bytes: 67108864      # per project, all levels (64 MiB)
+  error_bucket_bytes: 16777216        # per project, WARN and above + context (16 MiB)
+  global_limit_bytes: 536870912       # whole daemon (512 MiB)
+  general_ttl: "1h"                   # per entry, from arrival
+  error_ttl: "6h"                     # per error entry, from arrival
+  empty_project_release: "30m"        # an empty project is released after this
+  context_before: 30                  # entries kept before each error, same node
+  context_after: 5                    # entries kept after each error, same node
+
+output:
+  wait_timeout_max_seconds: 300
+
+json_mapping:
+  timestamp:     ["@timestamp", "timestamp", "time"]
+  level:         ["log.level", "level", "severity"]
+  message:       ["message", "msg"]
+  logger:        ["log.logger", "logger", "loggerName"]
+  thread:        ["process.thread.name", "thread", "threadName"]
+  service_name:  ["service.name", "serviceName", "app"]
+  project_id:    ["logcreel.project", "projectId", "project.id"]
+  node_id:       ["logcreel.node", "nodeId", "node.id"]
+  run_id:        ["logcreel.run", "runId", "run.id"]
+  trace_id:      ["trace.id", "traceId", "correlationId"]
+  error_type:    ["error.type", "exception.class"]
+  error_message: ["error.message", "exception.message"]
+  stack_trace:   ["error.stack_trace", "stackTrace", "exception.stacktrace"]
+`
+
+func write(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestLoadSpecificationSample(t *testing.T) {
+	cfg, err := Load(write(t, specSample))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(cfg, Default()) {
+		t.Errorf("got %+v", cfg)
+	}
+}
+
+// §3: every key of the file is read; keys left out keep their defaults.
+func TestLoadFile(t *testing.T) {
+	cfg, err := Load(write(t, `server:
+  tcp_listen_addr: "127.0.0.1:19514"
+  mcp_http_addr: "localhost:19515"
+  mcp_endpoint: "/logs"
+storage:
+  general_bucket_bytes: 1000
+  error_bucket_bytes: 500
+  global_limit_bytes: 4000
+  general_ttl: "90s"
+  error_ttl: "2h30m"
+  empty_project_release: "5m"
+  context_before: 7
+  context_after: 0
+output:
+  wait_timeout_max_seconds: 60
+json_mapping:
+  level: ["lvl"]
+  node_id: ["host.name", "node"]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Default()
+	want.Server = Server{"127.0.0.1:19514", "localhost:19515", "/logs"}
+	want.Storage = Storage{1000, 500, 4000, Duration(90 * time.Second), Duration(150 * time.Minute), Duration(5 * time.Minute), 7, 0}
+	want.Output = Output{60}
+	want.Mapping.Level = []string{"lvl"}
+	want.Mapping.NodeID = []string{"host.name", "node"}
+	if !reflect.DeepEqual(cfg, want) {
+		t.Errorf("\n got %+v\nwant %+v", cfg, want)
+	}
+
+	cfg, err = Load(write(t, "storage:\n  context_after: 9\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = Default()
+	want.Storage.ContextAfter = 9
+	if !reflect.DeepEqual(cfg, want) {
+		t.Errorf("partial file:\n got %+v\nwant %+v", cfg, want)
+	}
+
+	if cfg, err = Load(write(t, "")); err != nil || !reflect.DeepEqual(cfg, Default()) {
+		t.Errorf("empty file: %+v, %v", cfg, err)
+	}
+}
+
+func TestLoadRejects(t *testing.T) {
+	for name, content := range map[string]string{
+		"unknown key":        "storage:\n  no_such_option: 1\n",
+		"removed key":        "output:\n  summary_stacktrace_lines: 5\n",
+		"bad duration":       "storage:\n  general_ttl: \"soon\"\n",
+		"zero bucket":        "storage:\n  general_bucket_bytes: 0\n",
+		"negative context":   "storage:\n  context_before: -1\n",
+		"not loopback":       "server:\n  tcp_listen_addr: \"0.0.0.0:9514\"\n",
+		"not loopback (mcp)": "server:\n  mcp_http_addr: \"192.168.1.10:9515\"\n",
+		"endpoint without /": "server:\n  mcp_endpoint: \"mcp\"\n",
+		"not yaml":           "server: [1, 2\n",
+	} {
+		if _, err := Load(write(t, content)); err == nil {
+			t.Errorf("%s: accepted", name)
+		} else if !strings.Contains(err.Error(), "config.yaml") {
+			t.Errorf("%s: error %q does not name the file", name, err)
+		}
+	}
+}
+
+// §3: summary_stacktrace_lines is no longer a key; it is refused as any
+// unknown key is.
+func TestSummaryStacktraceLinesIsRefused(t *testing.T) {
+	_, err := Load(write(t, "output:\n  summary_stacktrace_lines: 5\n  wait_timeout_max_seconds: 300\n"))
+	if err == nil || !strings.Contains(err.Error(), "summary_stacktrace_lines") {
+		t.Errorf("error = %v, want one naming summary_stacktrace_lines", err)
+	}
+}
