@@ -24,7 +24,7 @@ All state is in memory and is lost when the daemon stops.
 
 ## Run it
 
-Go 1.25 or later.
+Go 1.26.2 or later.
 
 ```sh
 go build -o logcreel .
@@ -341,6 +341,53 @@ r1  2026-11-19 11:58:46  closed  auto  812 entries  last #1050  node-a,node-b  "
 `grep_logs` does, and `timeout_seconds`; it answers
 `matched run r2 elapsed 153ms` followed by the entry line, or
 `timeout after 30s elapsed 30001ms`.
+
+## Install the skill
+
+The repository's `skills/` directory holds one skill, `logcreel`, which
+tells an agent that the servers' logs are already collected and which
+tool to reach for when. `logcreel skill …` installs it into a target
+repository — the one whose JVM servers send their logs to LogCreel — in
+the same way `shoka-cli skill` distributes Shoka's skills. From that
+repository:
+
+```sh
+logcreel skill update  --repo <path of the LogCreel repository>
+logcreel skill install --repo <path of the LogCreel repository>
+```
+
+`update` fetches the skill set into a local cache (it needs `git`);
+`install` copies it from the cache into `.claude/skills/`. The cache is
+kept per source, so every subcommand takes the same `--repo`. Without
+`--repo` the source is `https://github.com/sopranoworks/logcreel.git`;
+until that is published, `--repo` with the path of a local clone is how
+the set is fetched.
+
+```
+logcreel skill update       [--repo URL-OR-PATH] [--ref REF]
+logcreel skill install      [--repo URL-OR-PATH] [--runtime claude|gemini] [--global] [<name>...]
+logcreel skill list         [--repo URL-OR-PATH] [--runtime claude|gemini] [--global]
+logcreel skill outdated     [--repo URL-OR-PATH] [--runtime claude|gemini] [--global]
+logcreel skill upgrade      [--repo URL-OR-PATH] [--runtime claude|gemini] [--global]
+logcreel skill make-current [--repo URL-OR-PATH] [--ref REF] [--force] [--runtime claude|gemini] [--global]
+logcreel skill prune        [--repo URL-OR-PATH] [--runtime claude|gemini] [--global]
+```
+
+- `--runtime gemini` installs into `.gemini/skills/` instead; `--global`
+  into `~/.claude/skills/` or `~/.gemini/skills/`.
+- `install` without a name installs the whole set.
+- `outdated` lists the installed skills that differ from the cache and
+  `upgrade` copies those again; `make-current` does `update`, `upgrade`
+  and `prune` in one step.
+- `prune` removes installed skills that are no longer in the set, and
+  only ones LogCreel distributed: each carries a `.skill-meta.yaml`
+  with the signature `logcreel`.
+
+In the target repository the installed skill is agent material and is
+not committed. The agent also needs the MCP server registered, as
+above.
+
+`logcreel` with no subcommand runs the daemon.
 
 ## Usage log
 

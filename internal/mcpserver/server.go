@@ -30,10 +30,11 @@ type server struct {
 }
 
 // NewHandler returns the Streamable HTTP handler for the MCP endpoint.
+// A client is given Instructions when it connects (§12.1).
 // Every tool call is recorded in usage, which may be nil (§11).
 func NewHandler(st *store.Store, out config.Output, usage *usagelog.Log) http.Handler {
 	s := &server{st: st, out: out, usage: usage}
-	srv := mcp.NewServer(&mcp.Implementation{Name: "logcreel", Version: Version}, nil)
+	srv := mcp.NewServer(&mcp.Implementation{Name: "logcreel", Version: Version}, &mcp.ServerOptions{Instructions: Instructions})
 	for _, t := range s.tools() {
 		srv.AddTool(&mcp.Tool{Name: t.name, Description: t.desc, InputSchema: t.schema}, s.wrap(t.name, t.run))
 	}
@@ -378,86 +379,102 @@ func with(base map[string]any, more map[string]any) map[string]any {
 	return out
 }
 
+// Instructions is what the server tells a client when it connects
+// (§12.1).
+const Instructions = "LogCreel has already collected the logs of the JVM servers that send to it — every node, as they run. " +
+	"Nothing has to be added to a server to get its logs, and the console output of several servers is interleaved, while here each line carries its node. " +
+	"Each start of the system is a run (`list_runs`). " +
+	"After starting the servers, check they came up with `grep_logs` (`output: count` gives a count per node) or wait with `wait_for_log`. " +
+	"When a test or a request fails, look for what happened on the server side: `grep_logs` with `min_level: ERROR` (each line shows the exception and its root cause), " +
+	"then `get_surrounding_logs` around the `#id` you found, then `get_log_detail` for the whole entry and its stack trace."
+
+// The tool descriptions (§12.2).
+const (
+	descListRuns           = "The runs of each project: one per start of the system, with its nodes. Use it to see which run is current, or to name an older one."
+	descStartNewRun        = "Logs received from now on go into a new run. Call it before starting the system again, or after stopping it."
+	descWaitForLog         = "Wait until a log line appears in the current run — after starting the servers, to know a node is up or a step has happened. Matches like `grep_logs`."
+	descGrepLogs           = "grep over the servers' logs of a run, every node. To check the system came up: `min_level: INFO`, a `pattern` from the startup message, `output: count` (a count per node). To find what went wrong when a test or request failed: `min_level: ERROR`; each line shows the exception and its root cause. `pattern` matches everything shown of an entry, stack trace and fields included."
+	descGetSurroundingLogs = "What happened just before and after an entry you found: `around` its `#id`, optionally on its node only (`nodes`)."
+	descGetLogDetail       = "One entry in full: the whole message, the stack trace as logged, and every field."
+)
+
+// tools lists the six tools. Each parameter description is one sentence
+// and carries the default of §8.
 func (s *server) tools() []tool {
-	project := prop("string", "Project. May be omitted when exactly one project is held.")
-	run := prop("string", "Run id (r1, r2, ... or ext:<value>). Omitted: the most recently started run.")
+	project := prop("string", "The project; omitted, the only project held.")
+	run := prop("string", "The run (r1, r2, … or ext:<value>); omitted, the most recently started run.")
 	nodes := map[string]any{"type": "array", "items": map[string]any{"type": "string"},
-		"description": "Only these nodes. Omitted: all nodes."}
+		"description": "Only these nodes; omitted, all nodes."}
 	commonProps := map[string]any{
 		"project_id":   project,
 		"run_id":       run,
 		"nodes":        nodes,
-		"service_name": prop("string", "Only this service."),
+		"service_name": prop("string", "Only entries of this service; omitted, every service."),
 	}
-	minLevel := prop("string", "Only entries at this level or above: "+levelNames+".")
-	pattern := "Matched against everything shown of an entry, its line and its text (message, stack trace and key=value fields): a case-sensitive substring."
-	regex := prop("boolean", "Treat pattern as a Go RE2 regular expression ((?i) for case-insensitive); as in grep, ^ and $ match at the start and end of every line. Default false.")
+	minLevel := prop("string", "Only entries at this level or above, one of "+levelNames+"; omitted, every level.")
+	pattern := "A case-sensitive substring matched against everything shown of an entry, its line and its text (message, stack trace and key=value fields)"
+	regex := prop("boolean", "Treat pattern as a Go RE2 regular expression ((?i) for case-insensitive) in which, as in grep, ^ and $ match at the start and end of every line; default false.")
 	return []tool{
 		{
 			name: "list_runs",
-			desc: "See the runs of each project: id, started, open or closed, boundary (auto, manual, external), entry count, last log_id, nodes, label.",
+			desc: descListRuns,
 			schema: obj(nil, map[string]any{
-				"project_id": prop("string", "Project. Omitted: every project."),
+				"project_id": prop("string", "The project; omitted, every project."),
 			}),
 			run: s.listRuns,
 		},
 		{
 			name: "start_new_run",
-			desc: "Logs received from now on go into a new run. Call it before starting the system again, or after stopping it.",
+			desc: descStartNewRun,
 			schema: obj(nil, map[string]any{
 				"project_id": project,
-				"label":      prop("string", "Optional label for the run, e.g. 'after fix 2'."),
+				"label":      prop("string", "A label for the run, e.g. 'after fix 2'; omitted, no label."),
 			}),
 			run: s.startNewRun,
 		},
 		{
 			name: "grep_logs",
-			desc: "grep over the logs of a run: filter by level, pattern, trace id, node and service, then list the matches one line each or only count them. " +
-				"To check that the system came up: min_level INFO, a pattern (e.g. 'Server ready') and output count, which answers the number of matches per node, or '0 matches'. " +
-				"To find errors: min_level ERROR; each line carries the exception after '!' and its root cause after '<-'. " +
-				"Lines are in log_id order (arrival order) and end with a match line such as '40 matches, newest 20 shown'. " +
-				"A last line 'note: #a-#b have partly flowed out' says the search reached logs that are no longer all held. " +
-				"Use get_surrounding_logs to look around a match and get_log_detail to open one.",
+			desc: descGrepLogs,
 			schema: obj(nil, with(commonProps, map[string]any{
 				"min_level":  minLevel,
-				"pattern":    prop("string", pattern+" Omitted: every entry."),
+				"pattern":    prop("string", pattern+"; omitted, every entry matches."),
 				"regex":      regex,
-				"trace_id":   prop("string", "Only entries with exactly this trace id."),
-				"newer_than": prop("integer", "A position in the run's log_id order (any integer; it need not be the log_id of an entry): only entries above it."),
-				"output":     map[string]any{"type": "string", "enum": []string{"lines", "count"}, "description": "lines (default): the matching entries, then the match line. count: only the number of matches, per node."},
-				"count":      prop("integer", "The most entry lines shown. Default 50, at least 1. Without newer_than the newest are shown; with it, the first above it, nothing in between skipped."),
+				"trace_id":   prop("string", "Only entries with exactly this trace id; omitted, any."),
+				"newer_than": prop("integer", "A position in the run's log_id order (any integer), only entries above which are searched; omitted, the whole run."),
+				"output":     map[string]any{"type": "string", "enum": []string{"lines", "count"}, "description": "lines (default) lists the matching entries and then the match line, count gives only the number of matches per node."},
+				"count":      prop("integer", "The most entry lines shown, the newest ones or with newer_than the first above it; default 50, at least 1."),
 			})),
 			run: s.grepLogs,
 		},
 		{
 			name: "get_surrounding_logs",
-			desc: "Look around what was found: the held entries around a position in a run, in log_id order: what led to an error and what followed. " +
-				"A last line 'note: #a-#b have partly flowed out' says the range looked at includes logs that are no longer all held.",
+			desc: descGetSurroundingLogs,
 			schema: obj([]string{"around"}, with(commonProps, map[string]any{
-				"around": prop("integer", "The position to look around, in the run's log_id order (any integer; it need not be the log_id of a held entry). The entry at it is included if it is held and matches the filters."),
-				"before": prop("integer", "Entries with the highest log_ids below the position. Default 30."),
-				"after":  prop("integer", "Entries with the lowest log_ids above the position. Default 5."),
+				"around": prop("integer", "The position to look around, in the run's log_id order (any integer); required."),
+				"before": prop("integer", "How many entries below the position are shown, those with the highest log_ids; default 30."),
+				"after":  prop("integer", "How many entries above the position are shown, those with the lowest log_ids; default 5."),
 			})),
 			run: s.getSurroundingLogs,
 		},
 		{
 			name: "get_log_detail",
-			desc: "Open one entry: its text, which is a first line with date and time, level, node and service, then the whole message, the whole stack trace, and one key=value line for every other field it was sent with. An entry no longer held answers 'has flowed out'; a log_id above the run's last one answers 'does not exist'.",
+			desc: descGetLogDetail,
 			schema: obj([]string{"log_id"}, map[string]any{
 				"project_id": project,
 				"run_id":     run,
-				"log_id":     prop("integer", "The entry's exact log_id (the number after #), at least 1."),
+				"log_id":     prop("integer", "The entry's exact log_id (the number after #), at least 1; required."),
 			}),
 			run: s.getLogDetail,
 		},
 		{
 			name: "wait_for_log",
-			desc: "Wait for the system to come up: block until an entry matches the pattern or the timeout passes. With run_id omitted it watches the latest run, or the next run to start if the latest is closed or the project has no run yet.",
+			desc: descWaitForLog,
 			schema: obj([]string{"pattern"}, with(commonProps, map[string]any{
+				"run_id":          prop("string", "The run (r1, r2, … or ext:<value>); omitted, the latest run, or the next run to start if the latest is closed or the project has no run yet."),
 				"min_level":       minLevel,
-				"pattern":         prop("string", pattern),
+				"pattern":         prop("string", pattern+"; required."),
 				"regex":           regex,
-				"timeout_seconds": prop("integer", fmt.Sprintf("Default 30, at most %d.", s.out.WaitTimeoutMaxSeconds)),
+				"timeout_seconds": prop("integer", fmt.Sprintf("How long to wait, in seconds; default 30, and a value above %d is lowered to it.", s.out.WaitTimeoutMaxSeconds)),
 			})),
 			run: s.waitForLog,
 		},

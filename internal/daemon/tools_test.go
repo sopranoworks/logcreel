@@ -136,7 +136,7 @@ func TestToolListing(t *testing.T) {
 		}
 		// grep_logs says what it is and gives its two uses as examples.
 		if tool.Name == "grep_logs" {
-			for _, w := range []string{"grep over the logs of a run", "min_level INFO", "output count", "min_level ERROR"} {
+			for _, w := range []string{"grep over the servers' logs of a run", "`min_level: INFO`", "`output: count`", "`min_level: ERROR`"} {
 				if !strings.Contains(tool.Description, w) {
 					t.Errorf("grep_logs description lacks %q: %q", w, tool.Description)
 				}

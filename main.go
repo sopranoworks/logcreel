@@ -1,5 +1,6 @@
 // Command logcreel receives Log4j2 logs over TCP and serves them to AI
-// agents over MCP.
+// agents over MCP. `logcreel skill …` installs its skill set into an
+// agent runtime instead.
 package main
 
 import (
@@ -15,6 +16,11 @@ import (
 )
 
 func main() {
+	// `logcreel skill …` distributes the skill set (§13.1); anything
+	// else runs the daemon.
+	if len(os.Args) > 1 && os.Args[1] == "skill" {
+		os.Exit(runSkill(os.Args[2:], os.Stdout, os.Stderr))
+	}
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
 	os.Exit(run(os.Args[1:], os.Getenv, os.Stderr, stop, nil))

@@ -1,9 +1,10 @@
 module github.com/sopranoworks/logcreel
 
-go 1.25.0
+go 1.26.2
 
 require (
 	github.com/modelcontextprotocol/go-sdk v1.8.0
+	github.com/sopranoworks/skilldist v0.1.0
 	gopkg.in/yaml.v3 v3.0.1
 )
 
