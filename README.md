@@ -1,0 +1,321 @@
+# LogCreel
+
+LogCreel is a single-binary, in-memory daemon that receives Log4j2 logs
+from the JVM processes on a development machine and serves them to AI
+agents over MCP. An agent can start a cluster, find the error that
+matters, trace back what led to it, fix the code, and run again.
+
+- **Let the water flow; keep the catch.** Ordinary logs pass through a
+  bounded bucket and are dropped oldest-first. Warnings and errors are
+  kept longer in a separate bucket, together with the entries of the same
+  node that came just before and after them.
+- **One instance per machine, every project.** LogCreel does not build or
+  start anything. A project appears when its first log arrives, or when
+  `start_new_run` or `wait_for_log` names it.
+- **Runs.** Logs are grouped into runs, one per execution of the system
+  under test. Stopping the whole cluster and starting it again begins a
+  new run by itself.
+- **Plain text for agents.** Each entry is turned into text when it is
+  received, and that text is what is stored, searched and shown. A
+  search answers one line per match, with the exception and its root
+  cause; an entry's whole text only when asked.
+
+All state is in memory and is lost when the daemon stops.
+
+## Run it
+
+Go 1.25 or later.
+
+```sh
+go build -o logcreel .
+./logcreel
+```
+
+```
+logcreel: config /home/me/.config/logcreel/config.yaml; receiving logs on 127.0.0.1:9514; MCP at http://127.0.0.1:9515/mcp
+```
+
+| | default |
+|---|---|
+| Log input | TCP `127.0.0.1:9514`, newline-delimited JSON |
+| MCP | Streamable HTTP, `http://127.0.0.1:9515/mcp` |
+
+Both listeners bind to loopback only. Stop the daemon with Ctrl-C or
+`SIGTERM`.
+
+## Configuration
+
+The configuration file is `~/.config/logcreel/config.yaml`. Another path
+can be given with `--config <path>` or the `LOGCREEL_CONFIG` environment
+variable (`--config` wins). A missing file means all defaults; a file may
+set only the keys it wants to change. There is no per-project
+configuration.
+
+The defaults:
+
+```yaml
+server:
+  tcp_listen_addr: "127.0.0.1:9514"
+  mcp_http_addr: "127.0.0.1:9515"
+  mcp_endpoint: "/mcp"
+
+storage:
+  general_bucket_bytes: 67108864      # per project, all levels (64 MiB)
+  error_bucket_bytes: 16777216        # per project, WARN and above + context (16 MiB)
+  global_limit_bytes: 536870912       # whole daemon (512 MiB)
+  general_ttl: "1h"                   # per entry, from arrival
+  error_ttl: "6h"                     # per error entry, from arrival
+  empty_project_release: "30m"        # an empty project is released after this
+  context_before: 30                  # entries kept before each error, same node
+  context_after: 5                    # entries kept after each error, same node
+
+output:
+  wait_timeout_max_seconds: 300
+
+json_mapping:
+  timestamp:     ["@timestamp", "timestamp", "time"]
+  level:         ["log.level", "level", "severity"]
+  message:       ["message", "msg"]
+  logger:        ["log.logger", "logger", "loggerName"]
+  thread:        ["process.thread.name", "thread", "threadName"]
+  service_name:  ["service.name", "serviceName", "app"]
+  project_id:    ["logcreel.project", "projectId", "project.id"]
+  node_id:       ["logcreel.node", "nodeId", "node.id"]
+  run_id:        ["logcreel.run", "runId", "run.id"]
+  trace_id:      ["trace.id", "traceId", "correlationId"]
+  error_type:    ["error.type", "exception.class"]
+  error_message: ["error.message", "exception.message"]
+  stack_trace:   ["error.stack_trace", "stackTrace", "exception.stacktrace"]
+```
+
+`json_mapping` says where each field is found in a log line. Each entry
+is a list of candidate keys tried in order. A candidate containing dots
+is tried first as one literal key (`"log.level"`, as ECS writes it) and
+then as a nested path (`log` → `level`). With the recommended template
+below, `json_mapping` needs no change; it is there for projects that keep
+an existing JSON layout.
+
+JSON is only how an entry arrives. On receipt it is converted, once, to
+the text an agent reads (below, under `get_log_detail`) and the one line
+the searches show; the JSON is not kept. When a bucket is full its
+oldest entries are removed. An entry is counted by the length of its
+text plus the length of that one line. A line longer than
+`general_bucket_bytes`, one that is not a JSON object, or one whose
+entry is larger than `general_bucket_bytes` once converted is not
+stored; LogCreel records an ERROR entry of its own (node `logcreel`) in
+its place and keeps the connection open.
+
+## Point a JVM at it
+
+The `log4j2/` directory holds the recommended setup:
+
+- `log4j2/LogCreelLayout.json` — a `JsonTemplateLayout` event template
+  based on ECS. The stack trace is sent as one string.
+- `log4j2/log4j2.xml` — a sample configuration with a `SocketAppender`
+  that sends to `127.0.0.1:9514` using that template.
+
+Put both files on the application's classpath, add
+`log4j-layout-template-json` next to `log4j-core`, and start each JVM
+with:
+
+```sh
+java -Dlogcreel.project=shop -Dlogcreel.node=node-a ... 
+```
+
+The sample configuration sends four additional fields, each read from a
+system property set at JVM start:
+
+| field | property | required | meaning |
+|---|---|---|---|
+| `logcreel.project` | `-Dlogcreel.project=…` | yes | The project the logs belong to. Without it they go to project `default`. |
+| `logcreel.node` | `-Dlogcreel.node=…` | yes for clusters | The node within the cluster. Context around an error is collected per node, and without it a reconnecting JVM shows up as a new node. |
+| `logcreel.run` | `-Dlogcreel.run=…` | no (parallel executions only) | Puts the logs in a run named `ext:<name>`, to keep parallel executions of the same project apart. |
+| `service.name` | `-Dlogcreel.service=…` | no | The service name. |
+
+Each field is written with `format="JSON"` and a default-empty lookup,
+`value='"${sys:logcreel.project:-}"'`, so a property that is not set
+arrives as `""`, which LogCreel counts as absent. MDC is not used for
+these, because threads without the MDC value would split a run.
+`trace.id` is taken from the thread-context key `trace.id`.
+
+If an application already has a `log4j2.xml`, copy the `<Socket>`
+appender from the sample into it and reference it from the loggers.
+
+## Register it with an MCP client
+
+LogCreel speaks MCP over Streamable HTTP. Register the URL
+`http://127.0.0.1:9515/mcp` as an HTTP server in the client; for clients
+configured with a JSON file this usually looks like:
+
+```json
+{
+  "mcpServers": {
+    "logcreel": {
+      "type": "http",
+      "url": "http://127.0.0.1:9515/mcp"
+    }
+  }
+}
+```
+
+Several agents can be connected at once. How an agent works, and the
+tool for each step:
+
+| step | tool |
+|---|---|
+| see and separate runs | `list_runs`, `start_new_run` |
+| wait for the system to come up | `wait_for_log` |
+| check it came up; find errors | `grep_logs` |
+| look around what was found | `get_surrounding_logs` |
+| open one entry | `get_log_detail` |
+
+There is no tool for reading a run through from one end to the other.
+
+`project_id` may be omitted while only one project is held, and `run_id`
+defaults to the most recently started run. `start_new_run` and
+`wait_for_log` create a project that is not held yet, so a first start
+can be labelled and waited for; `wait_for_log` then waits for the
+project's first run. While the latest run has received nothing,
+`start_new_run` returns that run instead of starting another, and a
+given label replaces its label. `nodes` and `service_name` filter every
+tool that returns entries. Every tool answers in plain text, and
+everything is selected and shown in `log_id` order, which is arrival
+order.
+
+### `grep_logs`
+
+grep over the logs of a run. Parameters, all optional: `min_level` (this
+level or above), `pattern` (matched against everything shown of an
+entry, its text and its line: the message, the stack trace with its
+causes, and the `key=value` fields; a case-sensitive substring), `regex`
+(`pattern` is Go RE2; `(?i)` for case-insensitive; as in grep, `^` and
+`$` match at the start and end of every line of the text), `trace_id`
+(exact), `newer_than` (a position; only entries above it), `output`
+(`lines`, the default, or `count`) and `count` (the most entry lines
+shown, default 50).
+
+To check that the system came up, count the matches per node:
+
+```
+grep_logs {"min_level": "INFO", "pattern": "Server ready", "output": "count"}
+
+run r2 project shop started 2026-11-19 12:00:01 open
+3 matches: node-a 1, node-b 1, node-c 1
+```
+
+Nodes are in order of their first match; with none it answers
+`0 matches`.
+
+To find errors:
+
+```
+grep_logs {"min_level": "ERROR"}
+
+run r2 project shop started 2026-11-19 12:00:01 open
+#1042 12:00:01.234 ERROR node-a  Order 778 failed  [+3 lines]  ! java.lang.IllegalStateException: pool exhausted  <- java.net.ConnectException: Connection refused
+1 matches, 1 shown
+```
+
+### Line formats
+
+One line per entry, from `grep_logs`, `get_surrounding_logs` and
+`wait_for_log`:
+
+```
+#1042 12:00:01.234 ERROR node-a  Order 778 failed  [+3 lines]  ! java.lang.IllegalStateException: pool exhausted  <- java.net.ConnectException: Connection refused
+```
+
+- `#1042` is the entry's `log_id` within its run; the time is the
+  entry's own timestamp.
+- `[+N lines]` marks a multi-line message cut to its first line.
+- `! <type>: <message>` is there when the entry has an exception, and
+  `<- <root cause>` when its stack trace has a root cause (the last
+  `Caused by:` line).
+
+After the entries `grep_logs` writes the match line:
+
+```
+12 matches, 12 shown
+40 matches, newest 20 shown
+40 matches, first 20 after #300 shown
+```
+
+Without `newer_than` the newest `count` matches are shown; with it, the
+first `count` above it, so nothing between it and them is skipped.
+
+`grep_logs` and `get_surrounding_logs` end with a note only when the
+`log_id`s they searched include some that have flowed out:
+
+```
+note: #21-#59 have partly flowed out; only errors and their context remain there
+```
+
+`#21-#59` are the lowest and highest flowed-out `log_id`s within what was
+searched: for `grep_logs`, `log_id`s 1 (or `newer_than` + 1) up to the
+run's last; for `get_surrounding_logs`, from the lowest entry returned
+below `around` to the highest returned above it, or to the run's first
+or last `log_id` on a side where fewer entries were found than asked
+for.
+
+`get_surrounding_logs` takes `around` (required), `before` (default 30)
+and `after` (default 5). From the held entries that match the filters it
+returns the entry at `around` if there is one, the `before` entries with
+the highest `log_id`s below it and the `after` entries with the lowest
+`log_id`s above it. A position (`newer_than`, `around`) is any integer:
+it need not be the `log_id` of a held entry, or of any entry.
+
+`get_log_detail` takes an exact `log_id` and returns the entry's text,
+as it was stored:
+
+```
+run r2 project shop started 2026-11-19 12:00:01 open
+#1042
+2026-11-19 12:00:01.234 ERROR node-a orders
+Order 778 failed
+java.lang.IllegalStateException: pool exhausted
+	at com.example.Pool.take(Pool.java:88)
+Caused by: java.net.ConnectException: Connection refused
+	at sun.nio.ch.Net.connect0(Native Method)
+log.logger=com.example.OrderService
+process.thread.name=main
+trace.id=4bf92f3577b34da6
+labels.tenant=acme
+```
+
+The first line of the text is the time with its date, the level, the
+node and the service (`-` if absent). Then come the whole message, the
+whole stack trace, and one `key=value` line for every other field the
+entry was sent with, in the order received: nested objects are flattened
+with dots, a line break inside a string value is written `\n`, and a
+value that is not a string is written as JSON. MDC values and the trace
+id are among these lines; the project and the run are not, because the
+first line of the answer names them. An entry that is no longer held answers
+`error: #<id> has flowed out`; a `log_id` above the run's last one,
+`error: #<id> does not exist (last #<last>)`.
+
+`list_runs` writes `project <name>` and one line per run:
+
+```
+r1  2026-11-19 11:58:46  closed  auto  812 entries  last #1050  node-a,node-b  "label"
+```
+
+`wait_for_log` takes `pattern` (required), `regex` and `min_level` as
+`grep_logs` does, and `timeout_seconds`; it answers
+`matched run r2 elapsed 153ms` followed by the entry line, or
+`timeout after 30s elapsed 30001ms`.
+
+## Tests
+
+```sh
+go vet ./...
+go test -race ./...
+sh test/log4j2/run.sh    # a real Log4j2 JVM sending to LogCreel, in Docker
+```
+
+The last one needs Docker. It builds and runs LogCreel in one container
+and real Log4j2 JVMs, using the files in `log4j2/` unchanged, in another;
+both are removed when it ends.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
