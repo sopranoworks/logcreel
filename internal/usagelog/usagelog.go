@@ -48,10 +48,10 @@ type Log struct {
 }
 
 // New returns the usage log of a configuration, or nil when
-// usage_log.path is "". Nothing is created until the first record. A
-// failure to write is reported once on stderr.
+// usage_log.enabled is false, whatever its path. Nothing is created
+// until the first record. A failure to write is reported once on stderr.
 func New(cfg config.UsageLog, stderr io.Writer) *Log {
-	if cfg.Path == "" {
+	if !cfg.Enabled {
 		return nil
 	}
 	l := &Log{max: cfg.MaxBytes, stderr: stderr}

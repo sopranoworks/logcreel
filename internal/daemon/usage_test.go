@@ -497,13 +497,14 @@ func TestUsageLogRotation(t *testing.T) {
 	}
 }
 
-// §11: usage_log.path "" turns the log off: calls are answered and
-// nothing is written.
+// §11: usage_log.enabled false turns the log off, whatever path says:
+// calls are answered, nothing is recorded and nothing is created.
 func TestUsageLogOff(t *testing.T) {
 	var dir string
 	u := startUsage(t, func(cfg *config.Config) {
-		dir = filepath.Dir(cfg.UsageLog.Path)
-		cfg.UsageLog.Path = ""
+		dir = filepath.Join(filepath.Dir(cfg.UsageLog.Path), "state", "logcreel")
+		cfg.UsageLog.Path = filepath.Join(dir, "usage.jsonl")
+		cfg.UsageLog.Enabled = false
 	})
 	a := connectAs(t, u.d.MCPURL(), "agent-a", "1.2.3")
 	u.arrive(u.dial(), 1, ev("shop", "node-a", "INFO", "Server ready"))
@@ -511,8 +512,11 @@ func TestUsageLogOff(t *testing.T) {
 		t.Errorf("grep_logs: %q", text)
 	}
 	u.callOn(a, "list_runs", M{"no_such_parameter": 1})
-	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
-		t.Errorf("the directory the log would be in: %v, %v", entries, err)
+	if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the directory of path was created: %v", err)
+	}
+	if entries, err := os.ReadDir(filepath.Dir(filepath.Dir(dir))); err != nil || len(entries) != 0 {
+		t.Errorf("the directory above it: %v, %v", entries, err)
 	}
 	for _, name := range []string{"usage.jsonl", "usage.jsonl.1", ".1"} {
 		if _, err := os.Stat(name); !errors.Is(err, fs.ErrNotExist) {

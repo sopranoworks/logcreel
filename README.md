@@ -74,7 +74,8 @@ output:
   wait_timeout_max_seconds: 300
 
 usage_log:
-  path: "~/.local/state/logcreel/usage.jsonl"   # "" turns the log off
+  enabled: true                                  # default true until the first release, false after
+  path: "~/.local/state/logcreel/usage.jsonl"
   max_bytes: 10485760                            # rotate past this size (10 MiB)
 
 json_mapping:
@@ -347,10 +348,14 @@ Every tool call is recorded, so that how agents use the tools can be
 read afterwards. The log is for the operator: no tool reads it, and it
 changes nothing an agent sees.
 
-It is written to `~/.local/state/logcreel/usage.jsonl`
-(`usage_log.path`; `~` is the home directory, and the directory is
-created if missing). One JSON object per line is appended when a call
-returns:
+It is an option, `usage_log.enabled`. Until the first release its
+default is `true`, so that use during development is recorded without
+anyone turning it on; from the first release the default is `false`.
+
+When enabled, it is written to `~/.local/state/logcreel/usage.jsonl`
+(`usage_log.path`, which must not be empty; `~` is the home directory,
+and the directory is created if missing). One JSON object per line is
+appended when a call returns:
 
 ```json
 {"time":"2026-11-20T10:00:01.234+09:00","session":"…","client":"claude-code 2.1.306","tool":"grep_logs","args":{"min_level":"ERROR","pattern":"ConnectException"},"project":"shop","run":"r3","error":false,"out_bytes":412,"out_lines":4,"ms":3}
@@ -373,11 +378,12 @@ When the file would exceed `usage_log.max_bytes` it is renamed to
 failure to write the log never fails a call; it is reported once on
 standard error.
 
-To turn the log off:
+To turn the log off, whatever `path` says (nothing is recorded and
+nothing is created):
 
 ```yaml
 usage_log:
-  path: ""
+  enabled: false
 ```
 
 ## Tests

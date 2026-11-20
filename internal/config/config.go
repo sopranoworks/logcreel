@@ -70,9 +70,16 @@ type Output struct {
 
 // UsageLog holds the settings of the usage log of tool calls (§11).
 type UsageLog struct {
-	Path     string `yaml:"path"`      // "" turns the log off; a leading ~ is the home directory
+	Enabled  bool   `yaml:"enabled"`   // false: nothing is recorded and nothing is created
+	Path     string `yaml:"path"`      // not empty when enabled; a leading ~ is the home directory
 	MaxBytes int64  `yaml:"max_bytes"` // the file is rotated to <path>.1 past this size
 }
+
+// usageLogEnabledByDefault is the default of usage_log.enabled (§11).
+// It is true until the first release, so that use during development is
+// recorded without anyone turning it on; it becomes false at the first
+// release, as part of that release.
+const usageLogEnabledByDefault = true
 
 // Mapping lists, per field, the JSON keys tried in order.
 type Mapping struct {
@@ -132,6 +139,7 @@ func Default() *Config {
 			WaitTimeoutMaxSeconds: 300,
 		},
 		UsageLog: UsageLog{
+			Enabled:  usageLogEnabledByDefault,
 			Path:     "~/.local/state/logcreel/usage.jsonl",
 			MaxBytes: 10 << 20,
 		},
@@ -181,6 +189,9 @@ func Load(path string) (*Config, error) {
 func (c *Config) Validate() error {
 	if !strings.HasPrefix(c.Server.MCPEndpoint, "/") {
 		return errors.New("server.mcp_endpoint: must begin with /")
+	}
+	if c.UsageLog.Enabled && c.UsageLog.Path == "" {
+		return errors.New("usage_log.path: must not be empty when usage_log.enabled is true")
 	}
 	s := c.Storage
 	for _, v := range []struct {

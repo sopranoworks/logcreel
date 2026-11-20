@@ -23,7 +23,7 @@ func TestDefaultsWithNoFile(t *testing.T) {
 			EmptyProjectRelease: Duration(30 * time.Minute), ContextBefore: 30, ContextAfter: 5,
 		},
 		Output:   Output{WaitTimeoutMaxSeconds: 300},
-		UsageLog: UsageLog{Path: "~/.local/state/logcreel/usage.jsonl", MaxBytes: 10485760},
+		UsageLog: UsageLog{Enabled: true, Path: "~/.local/state/logcreel/usage.jsonl", MaxBytes: 10485760},
 		Mapping: Mapping{
 			Timestamp:    []string{"@timestamp", "timestamp", "time"},
 			Level:        []string{"log.level", "level", "severity"},
@@ -91,7 +91,8 @@ output:
   wait_timeout_max_seconds: 300
 
 usage_log:
-  path: "~/.local/state/logcreel/usage.jsonl"   # "" turns the log off
+  enabled: true                                  # default true until the first release, false after
+  path: "~/.local/state/logcreel/usage.jsonl"
   max_bytes: 10485760                            # rotate past this size (10 MiB)
 
 json_mapping:
@@ -225,21 +226,21 @@ func TestLoadAcceptsAnyListenAddress(t *testing.T) {
 	}
 }
 
-// §3: the usage_log keys. A file may set either; "" for the path is
-// kept as it is (it turns the log off).
+// §3: the usage_log keys. A file may set any of them; enabled: false
+// turns the log off.
 func TestLoadUsageLog(t *testing.T) {
 	cfg, err := Load(write(t, "usage_log:\n  path: \"/var/tmp/usage.jsonl\"\n  max_bytes: 4096\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (UsageLog{Path: "/var/tmp/usage.jsonl", MaxBytes: 4096}); cfg.UsageLog != want {
+	if want := (UsageLog{Enabled: true, Path: "/var/tmp/usage.jsonl", MaxBytes: 4096}); cfg.UsageLog != want {
 		t.Errorf("usage_log = %+v, want %+v", cfg.UsageLog, want)
 	}
-	cfg, err = Load(write(t, "usage_log:\n  path: \"\"\n"))
+	cfg, err = Load(write(t, "usage_log:\n  enabled: false\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (UsageLog{Path: "", MaxBytes: 10485760}); cfg.UsageLog != want {
+	if want := (UsageLog{Enabled: false, Path: "~/.local/state/logcreel/usage.jsonl", MaxBytes: 10485760}); cfg.UsageLog != want {
 		t.Errorf("usage_log = %+v, want %+v", cfg.UsageLog, want)
 	}
 	if _, err := Load(write(t, "usage_log:\n  no_such_option: 1\n")); err == nil {
@@ -247,5 +248,48 @@ func TestLoadUsageLog(t *testing.T) {
 	}
 	if _, err := Load(write(t, "usage_log:\n  max_bytes: 0\n")); err == nil || !strings.Contains(err.Error(), "usage_log.max_bytes") {
 		t.Errorf("max_bytes 0: error = %v", err)
+	}
+}
+
+// §3, §11: usage_log.enabled is true by default, also in a file that
+// does not name it.
+func TestUsageLogEnabledByDefault(t *testing.T) {
+	if !Default().UsageLog.Enabled {
+		t.Error("the default of usage_log.enabled is false")
+	}
+	for name, content := range map[string]string{
+		"an empty file":        "",
+		"an empty section":     "usage_log:\n",
+		"only path":            "usage_log:\n  path: \"/var/tmp/usage.jsonl\"\n",
+		"only max_bytes":       "usage_log:\n  max_bytes: 4096\n",
+		"another section only": "output:\n  wait_timeout_max_seconds: 60\n",
+	} {
+		cfg, err := Load(write(t, content))
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+		} else if !cfg.UsageLog.Enabled {
+			t.Errorf("%s: usage_log.enabled is false", name)
+		}
+	}
+}
+
+// §11: when enabled, path must not be empty; when not enabled, path is
+// not looked at.
+func TestLoadRefusesEnabledUsageLogWithoutPath(t *testing.T) {
+	for name, content := range map[string]string{
+		"enabled by default":  "usage_log:\n  path: \"\"\n",
+		"enabled in the file": "usage_log:\n  enabled: true\n  path: \"\"\n",
+	} {
+		_, err := Load(write(t, content))
+		if err == nil || !strings.Contains(err.Error(), "usage_log.path: must not be empty when usage_log.enabled is true") {
+			t.Errorf("%s: error = %v", name, err)
+		}
+	}
+	cfg, err := Load(write(t, "usage_log:\n  enabled: false\n  path: \"\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (UsageLog{Enabled: false, Path: "", MaxBytes: 10485760}); cfg.UsageLog != want {
+		t.Errorf("usage_log = %+v, want %+v", cfg.UsageLog, want)
 	}
 }
