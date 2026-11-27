@@ -359,10 +359,10 @@ func TestEntryLineTails(t *testing.T) {
 			}
 		}
 	}
-	// wait_for_log answers with the same line.
-	out := e.call("wait_for_log", M{"pattern": "Order 778 failed"})
-	if l := lines(out); len(l) != 2 || !strings.HasSuffix(l[1], want[1]) {
-		t.Errorf("wait_for_log: %q", out)
+	// set_log_trap answers with the same line, in its trap line.
+	out := e.call("set_log_trap", M{"pattern": "Order 778 failed"})
+	if !strings.HasPrefix(out, `t1 [pattern "Order 778 failed"] caught in r1: #2 `) || !strings.HasSuffix(out, want[1]) || strings.Contains(out, "\n") {
+		t.Errorf("set_log_trap: %q", out)
 	}
 }
 
@@ -502,10 +502,10 @@ func TestSurroundingLogsAndNote(t *testing.T) {
 	e.fail(tool, M{"around": 5, "min_level": "INFO"}) // not a parameter of this tool
 }
 
-// §8.6: wait_for_log takes min_level and matches its pattern as
+// §8.6: set_log_trap takes min_level and matches its pattern as
 // grep_logs does: against the message, the exception type and the
 // exception message, case-sensitively.
-func TestWaitForLogMinLevelAndException(t *testing.T) {
+func TestSetLogTrapMinLevelAndException(t *testing.T) {
 	e := start(t, nil)
 	s := e.dial()
 	s.send(
@@ -516,53 +516,39 @@ func TestWaitForLogMinLevelAndException(t *testing.T) {
 			"java.net.ConnectException: Connection refused\n\tat a.A.a(A.java:1)\nCaused by: java.io.IOException: reset\n"),
 	)
 	e.awaitLast("shop", "r1", 3)
-	wait := func(args M) string {
-		args["timeout_seconds"] = 0
-		return e.call("wait_for_log", args)
-	}
-	e.contains(wait(M{"pattern": "Server ready"}), "matched run r1 ", "\n#1 ")
-	e.contains(wait(M{"pattern": "Server ready", "min_level": "INFO"}), "matched run r1 ", "\n#2 ", " INFO node-a  Server ready")
-	e.contains(wait(M{"pattern": "Server ready", "min_level": "debug"}), "\n#1 ")
-	e.contains(wait(M{"pattern": "Server ready", "min_level": "WARN"}), "timeout after 0s elapsed ")
-	e.contains(wait(M{"pattern": "e", "min_level": "ERROR"}), "\n#3 ")
+	const waiting = "] waiting on r1 since "
+	e.contains(e.trap(M{"pattern": "Server ready"}), "] caught in r1: #1 ")
+	e.contains(e.trap(M{"pattern": "Server ready", "min_level": "INFO"}), "] caught in r1: #2 ", " INFO node-a  Server ready")
+	e.contains(e.trap(M{"pattern": "Server ready", "min_level": "debug"}), "[min_level DEBUG, pattern ", "] caught in r1: #1 ")
+	e.contains(e.trap(M{"pattern": "Server ready", "min_level": "WARN"}), waiting)
+	e.contains(e.trap(M{"pattern": "e", "min_level": "ERROR"}), "] caught in r1: #3 ")
 	// The exception, the root cause and the stack trace match too, and
-	// the line answered carries the exception and its root cause.
-	e.contains(wait(M{"pattern": "ConnectException"}),
-		"\n#3 ", " ERROR node-a  Request failed  ! java.net.ConnectException: Connection refused  <- java.io.IOException: reset")
-	e.contains(wait(M{"pattern": "Connection refused"}), "\n#3 ")
-	e.contains(wait(M{"pattern": `(?m)^java\.net\.\w+: Connection refused$`, "regex": true}), "\n#3 ")
-	e.contains(wait(M{"pattern": "IOException"}), "\n#3 ")                                           // the root cause
-	e.contains(wait(M{"pattern": "at a.A.a(A.java:1)"}), "\n#3 ")                                    // a stack frame
-	e.contains(wait(M{"pattern": "logcreel.project=shop", "min_level": "WARN"}), "timeout after 0s") // the project is not a key=value line
+	// the line caught carries the exception and its root cause.
+	e.contains(e.trap(M{"pattern": "ConnectException"}),
+		"] caught in r1: #3 ", " ERROR node-a  Request failed  ! java.net.ConnectException: Connection refused  <- java.io.IOException: reset")
+	e.contains(e.trap(M{"pattern": "Connection refused"}), "] caught in r1: #3 ")
+	e.contains(e.trap(M{"pattern": `(?m)^java\.net\.\w+: Connection refused$`, "regex": true}), "] caught in r1: #3 ")
+	e.contains(e.trap(M{"pattern": "IOException"}), "] caught in r1: #3 ")                  // the root cause
+	e.contains(e.trap(M{"pattern": "at a.A.a(A.java:1)"}), "] caught in r1: #3 ")           // a stack frame
+	e.contains(e.trap(M{"pattern": "logcreel.project=shop", "min_level": "WARN"}), waiting) // the project is not a key=value line
 	// Case-sensitive; (?i) with regex.
-	e.contains(wait(M{"pattern": "server ready"}), "timeout after 0s")
-	e.contains(wait(M{"pattern": "(?i)server READY", "regex": true}), "\n#1 ")
-	e.contains(wait(M{"pattern": "(?i)connectexception", "regex": true, "min_level": "ERROR"}), "\n#3 ")
+	e.contains(e.trap(M{"pattern": "server ready"}), waiting)
+	e.contains(e.trap(M{"pattern": "(?i)server READY", "regex": true}), "] caught in r1: #1 ")
+	e.contains(e.trap(M{"pattern": "(?i)connectexception", "regex": true, "min_level": "ERROR"}), "] caught in r1: #3 ")
 
-	if got := e.fail("wait_for_log", M{"pattern": "x", "min_level": "LOUD"}); got != `error: min_level "LOUD" is not one of TRACE, DEBUG, INFO, WARN, ERROR, FATAL` {
+	if got := e.fail("set_log_trap", M{"pattern": "x", "min_level": "LOUD"}); got != `error: min_level "LOUD" is not one of TRACE, DEBUG, INFO, WARN, ERROR, FATAL` {
 		t.Errorf("min_level LOUD: %q", got)
 	}
-	// A later arrival below min_level does not end the wait; one at it does.
-	done := make(chan string, 1)
-	go func() {
-		text, _ := e.callOn(e.b, "wait_for_log", M{"project_id": "shop", "pattern": "Listening", "min_level": "INFO", "timeout_seconds": 20})
-		done <- text
-	}()
-	time.Sleep(200 * time.Millisecond)
+	// A later arrival below min_level is not caught; one at it is.
+	out := e.trap(M{"project_id": "shop", "pattern": "Listening", "min_level": "INFO"})
+	e.contains(out, waiting)
+	id := trapID(out)
 	s.send(ev("shop", "node-a", "DEBUG", "Listening soon"))
 	e.awaitLast("shop", "r1", 4)
-	select {
-	case text := <-done:
-		t.Fatalf("the wait ended on an entry below min_level: %q", text)
-	case <-time.After(200 * time.Millisecond):
-	}
+	e.contains(e.trapLine("shop", id), waiting)
 	s.send(ev("shop", "node-a", "INFO", "Listening on 8080"))
-	select {
-	case text := <-done:
-		e.contains(text, "matched run r1 elapsed ", "\n#5 ", " INFO node-a  Listening on 8080")
-	case <-time.After(20 * time.Second):
-		t.Fatal("wait_for_log did not match")
-	}
+	e.awaitLast("shop", "r1", 5)
+	e.contains(e.trapLine("shop", id), "] caught in r1: #5 ", " INFO node-a  Listening on 8080")
 }
 
 // §7: list_runs has no error count. §8.4: get_log_detail refuses a

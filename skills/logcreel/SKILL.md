@@ -20,12 +20,14 @@ server to get them. The LogCreel MCP server (usually
 - Each line is `#id time LEVEL node  message`, with `! exception` and
   `<- root cause` when the entry has them.
 
-## After starting the servers
+## Starting the servers
 
-- Wait for one node: `wait_for_log` with a `pattern` from its startup
-  message.
-- Check all of them: `grep_logs` with `min_level: INFO`, the `pattern`,
-  `output: count` — the answer has a count per node.
+- Before starting them, or right after, `set_log_trap` with a `pattern`
+  from the startup line of each node you need, then go on with your
+  work: nothing waits. `check_log_traps` shows which traps have caught
+  their line.
+- Check all of them at once: `grep_logs` with `min_level: INFO`, the
+  `pattern`, `output: count` — the answer has a count per node.
 
 ## When a test or a request fails
 

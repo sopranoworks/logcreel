@@ -340,3 +340,27 @@ func (e *env) flowedOut(args M, logIDs ...int) {
 		}
 	}
 }
+
+// trap sets a trap with the first client and returns its trap line.
+func (e *env) trap(args M) string {
+	e.t.Helper()
+	return e.call("set_log_trap", args)
+}
+
+// trapID is the id a trap line begins with.
+func trapID(line string) string {
+	id, _, _ := strings.Cut(line, " ")
+	return id
+}
+
+// trapLine reads check_log_traps for one project and returns the line of
+// the trap with the given id, or "" if the project has no such trap.
+func (e *env) trapLine(project, id string) string {
+	e.t.Helper()
+	for _, l := range lines(e.call("check_log_traps", M{"project_id": project})) {
+		if strings.HasPrefix(l, id+" [") {
+			return l
+		}
+	}
+	return ""
+}

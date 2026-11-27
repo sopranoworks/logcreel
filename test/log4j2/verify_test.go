@@ -162,8 +162,16 @@ func TestRealLog4j2Sender(t *testing.T) {
 	if out := a.call("grep_logs", map[string]any{"run_id": "r1", "pattern": "ConnectException"}); out != both {
 		t.Errorf("pattern ConnectException:\n%s\nwant the run's errors:\n%s", out, both)
 	}
-	contains(t, a.call("wait_for_log", map[string]any{"run_id": "r1", "pattern": "ConnectException", "nodes": []string{"node-b"}}),
-		"matched run r1 ", " ERROR node-b  Order 778 failed on node-b"+failed)
+	// A trap on the run catches the first of them on node-b, and
+	// check_log_traps shows it.
+	trap := a.call("set_log_trap", map[string]any{"run_id": "r1", "pattern": "ConnectException", "nodes": []string{"node-b"}})
+	contains(t, trap, `t1 [run r1, nodes node-b, pattern "ConnectException"] caught in r1: #`, " ERROR node-b  Order 778 failed on node-b"+failed)
+	if strings.Contains(trap, "more)") || strings.Contains(trap, "\n") {
+		t.Errorf("the trap line, want one line and no later match:\n%s", trap)
+	}
+	if out := a.call("check_log_traps", nil); out != "project e2e\n"+trap {
+		t.Errorf("check_log_traps:\n%s\nwant the project and the trap line:\n%s", out, trap)
+	}
 
 	// The error entry in full: its text (§4.2), not the JSON it arrived as.
 	id := firstID(t, errs)
@@ -240,6 +248,9 @@ func TestRealLog4j2Sender(t *testing.T) {
 		t.Errorf("get_log_detail of the ext:par1 entry has a logcreel. line:\n%s", parDetail)
 	}
 
-	// wait_for_log on the closed run named explicitly.
-	contains(t, a.call("wait_for_log", map[string]any{"run_id": "r1", "pattern": `Finished on node-[ab]`, "regex": true}), "matched run r1 ")
+	// A trap on the closed run named explicitly: it catches the first
+	// match and counts the other node's.
+	contains(t, a.call("set_log_trap", map[string]any{"run_id": "r1", "pattern": `Finished on node-[ab]`, "regex": true}),
+		"t2 [run r1, regex \"Finished on node-[ab]\"] caught in r1: #", "  (+1 more)")
+	contains(t, a.call("check_log_traps", map[string]any{"project_id": "e2e"}), "project e2e\nt1 [", "\nt2 [")
 }

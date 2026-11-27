@@ -86,20 +86,31 @@ func roundTrip(t *testing.T, d *daemon.Daemon) {
 		t.Fatal(err)
 	}
 	defer cs.Close()
-	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "wait_for_log",
-		Arguments: map[string]any{"project_id": "p", "pattern": "configured", "timeout_seconds": 10}})
-	for i := 0; err == nil && res.IsError && i < 100; i++ { // the project appears with its first log
+	if text := trapped(t, cs, "configured"); !strings.Contains(text, "caught in r1: #1 ") || !strings.Contains(text, "  from the configured key") {
+		t.Errorf("set_log_trap = %q", text)
+	}
+}
+
+// trapped sets a trap for pattern in project p and returns its trap line
+// once it has caught. Setting the same trap again returns the trap
+// already held, so the call is repeated until the line has arrived; no
+// call waits.
+func trapped(t *testing.T, cs *mcp.ClientSession, pattern string) string {
+	t.Helper()
+	var text string
+	for i := 0; i < 500; i++ {
+		res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "set_log_trap",
+			Arguments: map[string]any{"project_id": "p", "pattern": pattern}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		text = res.Content[0].(*mcp.TextContent).Text
+		if res.IsError || strings.Contains(text, " caught in ") {
+			break
+		}
 		time.Sleep(20 * time.Millisecond)
-		res, err = cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "wait_for_log",
-			Arguments: map[string]any{"project_id": "p", "pattern": "configured", "timeout_seconds": 10}})
 	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := res.Content[0].(*mcp.TextContent).Text
-	if !strings.Contains(text, "matched run r1") || !strings.Contains(text, "  from the configured key") {
-		t.Errorf("wait_for_log = %q", text)
-	}
+	return text
 }
 
 // §3: --config names the configuration file.
@@ -240,13 +251,8 @@ func TestNonLoopbackAddressStartsWithOneWarning(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cs.Close()
-	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "wait_for_log",
-		Arguments: map[string]any{"project_id": "p", "pattern": "unspecified", "timeout_seconds": 10}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if text := res.Content[0].(*mcp.TextContent).Text; !strings.Contains(text, "matched run r1") {
-		t.Errorf("wait_for_log = %q", text)
+	if text := trapped(t, cs, "unspecified"); !strings.Contains(text, "caught in r1: #1 ") {
+		t.Errorf("set_log_trap = %q", text)
 	}
 }
 

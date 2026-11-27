@@ -222,7 +222,7 @@ func TestProjectIDOmission(t *testing.T) {
 	e.awaitLast("alpha", "r1", 1)
 	for tool, args := range map[string]M{
 		"grep_logs": {}, "get_log_detail": {"log_id": 1},
-		"get_surrounding_logs": {"around": 1}, "wait_for_log": {"pattern": "only"},
+		"get_surrounding_logs": {"around": 1}, "set_log_trap": {"pattern": "only"},
 	} {
 		e.contains(e.call(tool, args), "only project")
 	}
@@ -233,7 +233,7 @@ func TestProjectIDOmission(t *testing.T) {
 	want := "error: project_id is required; projects held: alpha, beta"
 	for tool, args := range map[string]M{
 		"grep_logs": {}, "get_log_detail": {"log_id": 1},
-		"get_surrounding_logs": {"around": 1}, "wait_for_log": {"pattern": "x"}, "start_new_run": {},
+		"get_surrounding_logs": {"around": 1}, "set_log_trap": {"pattern": "x"}, "check_log_traps": {}, "start_new_run": {},
 	} {
 		if got := e.fail(tool, args); got != want {
 			t.Errorf("%s: got %q, want %q", tool, got, want)

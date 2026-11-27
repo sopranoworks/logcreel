@@ -1,5 +1,6 @@
-// Package mcpserver serves LogCreel's six tools over MCP. Every tool
-// returns a single plain-text content block.
+// Package mcpserver serves LogCreel's seven tools over MCP. Every tool
+// returns a single plain-text content block, and none waits: every call
+// returns at once (§1).
 package mcpserver
 
 import (
@@ -10,12 +11,12 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/sopranoworks/logcreel/internal/config"
 	"github.com/sopranoworks/logcreel/internal/store"
 	"github.com/sopranoworks/logcreel/internal/usagelog"
 )
@@ -25,15 +26,14 @@ const Version = "0.0.0"
 
 type server struct {
 	st    *store.Store
-	out   config.Output
 	usage *usagelog.Log
 }
 
 // NewHandler returns the Streamable HTTP handler for the MCP endpoint.
 // A client is given Instructions when it connects (§12.1).
 // Every tool call is recorded in usage, which may be nil (§11).
-func NewHandler(st *store.Store, out config.Output, usage *usagelog.Log) http.Handler {
-	s := &server{st: st, out: out, usage: usage}
+func NewHandler(st *store.Store, usage *usagelog.Log) http.Handler {
+	s := &server{st: st, usage: usage}
 	srv := mcp.NewServer(&mcp.Implementation{Name: "logcreel", Version: Version}, &mcp.ServerOptions{Instructions: Instructions})
 	for _, t := range s.tools() {
 		srv.AddTool(&mcp.Tool{Name: t.name, Description: t.desc, InputSchema: t.schema}, s.wrap(t.name, t.run))
@@ -319,13 +319,12 @@ func (s *server) getSurroundingLogs(_ context.Context, raw json.RawMessage, seen
 	return lines(runHeader(f.Run), entryLines(f.Entries), note(f.Flowed)), nil
 }
 
-func (s *server) waitForLog(ctx context.Context, raw json.RawMessage, seen *store.Resolved) (string, error) {
+func (s *server) setLogTrap(_ context.Context, raw json.RawMessage, seen *store.Resolved) (string, error) {
 	var a struct {
 		common
-		MinLevel       string  `json:"min_level"`
-		Pattern        *string `json:"pattern"`
-		Regex          bool    `json:"regex"`
-		TimeoutSeconds *int    `json:"timeout_seconds"`
+		MinLevel string  `json:"min_level"`
+		Pattern  *string `json:"pattern"`
+		Regex    bool    `json:"regex"`
 	}
 	if err := decode(raw, &a); err != nil {
 		return "", err
@@ -337,23 +336,53 @@ func (s *server) waitForLog(ctx context.Context, raw json.RawMessage, seen *stor
 	if err != nil {
 		return "", err
 	}
-	secs, err := optInt(a.TimeoutSeconds, 30, "timeout_seconds", 0)
+	// The conditions are held normalised, so that the same conditions
+	// written another way are the same trap: the level by its name, the
+	// nodes sorted and each once.
+	spec := store.TrapSpec{
+		Run: a.RunID, Service: a.ServiceName,
+		Pattern: *a.Pattern, Regex: a.Regex, Match: match,
+	}
+	if a.MinLevel != "" {
+		rank, _ := store.ParseLevel(a.MinLevel)
+		spec.MinLevel = store.LevelName(rank)
+	}
+	if len(a.Nodes) > 0 {
+		nodes := append([]string(nil), a.Nodes...)
+		sort.Strings(nodes)
+		spec.Nodes = nodes[:1]
+		for _, n := range nodes[1:] {
+			if n != spec.Nodes[len(spec.Nodes)-1] {
+				spec.Nodes = append(spec.Nodes, n)
+			}
+		}
+	}
+	t, err := s.st.SetTrap(store.Sel{Project: a.ProjectID, Seen: seen}, spec)
 	if err != nil {
 		return "", err
 	}
-	if secs > s.out.WaitTimeoutMaxSeconds {
-		secs = s.out.WaitTimeoutMaxSeconds
+	return trapLine(t), nil
+}
+
+func (s *server) checkLogTraps(_ context.Context, raw json.RawMessage, seen *store.Resolved) (string, error) {
+	var a struct {
+		ProjectID string `json:"project_id"`
 	}
-	start := time.Now()
-	r, e, err := s.st.Wait(ctx, a.sel(seen), match, time.Duration(secs)*time.Second)
+	if err := decode(raw, &a); err != nil {
+		return "", err
+	}
+	project, traps, err := s.st.Traps(a.ProjectID, seen)
 	if err != nil {
 		return "", err
 	}
-	ms := time.Since(start).Milliseconds()
-	if e == nil {
-		return fmt.Sprintf("timeout after %ds elapsed %dms", secs, ms), nil
+	out := []string{"project " + project}
+	for _, t := range traps {
+		out = append(out, trapLine(t))
 	}
-	return fmt.Sprintf("matched run %s elapsed %dms\n%s", r.ID, ms, entryLine(e)), nil
+	if len(traps) == 0 {
+		out = append(out, "no traps")
+	}
+	return strings.Join(out, "\n"), nil
 }
 
 func obj(required []string, props map[string]any) map[string]any {
@@ -384,7 +413,8 @@ func with(base map[string]any, more map[string]any) map[string]any {
 const Instructions = "LogCreel has already collected the logs of the JVM servers that send to it — every node, as they run. " +
 	"Nothing has to be added to a server to get its logs, and the console output of several servers is interleaved, while here each line carries its node. " +
 	"Each start of the system is a run (`list_runs`). " +
-	"After starting the servers, check they came up with `grep_logs` (`output: count` gives a count per node) or wait with `wait_for_log`. " +
+	"To know when the servers have come up, set a trap for each startup line with `set_log_trap` (before or right after starting them), go on with your work, and look with `check_log_traps`; nothing here waits. " +
+	"`grep_logs` with `output: count` gives a count per node. " +
 	"When a test or a request fails, look for what happened on the server side: `grep_logs` with `min_level: ERROR` (each line shows the exception and its root cause), " +
 	"then `get_surrounding_logs` around the `#id` you found, then `get_log_detail` for the whole entry and its stack trace."
 
@@ -392,13 +422,14 @@ const Instructions = "LogCreel has already collected the logs of the JVM servers
 const (
 	descListRuns           = "The runs of each project: one per start of the system, with its nodes. Use it to see which run is current, or to name an older one."
 	descStartNewRun        = "Logs received from now on go into a new run. Call it before starting the system again, or after stopping it."
-	descWaitForLog         = "Wait until a log line appears in the current run — after starting the servers, to know a node is up or a step has happened. Matches like `grep_logs`."
+	descSetLogTrap         = "Set a trap for a log line that has not appeared yet — a node's startup message, a step of a test — and go on with your work. It returns at once. The trap catches the first line that matches (as in `grep_logs`) in the current run, or in the next run if the system is stopped. Look later with `check_log_traps`."
+	descCheckLogTraps      = "The traps set for a project and what each has caught: the first matching line, or still waiting. Returns at once; call it whenever you want to know."
 	descGrepLogs           = "grep over the servers' logs of a run, every node. To check the system came up: `min_level: INFO`, a `pattern` from the startup message, `output: count` (a count per node). To find what went wrong when a test or request failed: `min_level: ERROR`; each line shows the exception and its root cause. `pattern` matches everything shown of an entry, stack trace and fields included."
 	descGetSurroundingLogs = "What happened just before and after an entry you found: `around` its `#id`, optionally on its node only (`nodes`)."
 	descGetLogDetail       = "One entry in full: the whole message, the stack trace as logged, and every field."
 )
 
-// tools lists the six tools. Each parameter description is one sentence
+// tools lists the seven tools. Each parameter description is one sentence
 // and carries the default of §8.
 func (s *server) tools() []tool {
 	project := prop("string", "The project; omitted, the only project held.")
@@ -467,16 +498,23 @@ func (s *server) tools() []tool {
 			run: s.getLogDetail,
 		},
 		{
-			name: "wait_for_log",
-			desc: descWaitForLog,
+			name: "set_log_trap",
+			desc: descSetLogTrap,
 			schema: obj([]string{"pattern"}, with(commonProps, map[string]any{
-				"run_id":          prop("string", "The run (r1, r2, … or ext:<value>); omitted, the latest run, or the next run to start if the latest is closed or the project has no run yet."),
-				"min_level":       minLevel,
-				"pattern":         prop("string", pattern+"; required."),
-				"regex":           regex,
-				"timeout_seconds": prop("integer", fmt.Sprintf("How long to wait, in seconds; default 30, and a value above %d is lowered to it.", s.out.WaitTimeoutMaxSeconds)),
+				"run_id":    prop("string", "The run (r1, r2, … or ext:<value>) the trap is on; omitted, the latest run, or the next run to start if the latest is closed or the project has no run yet."),
+				"min_level": minLevel,
+				"pattern":   prop("string", pattern+"; required."),
+				"regex":     regex,
 			})),
-			run: s.waitForLog,
+			run: s.setLogTrap,
+		},
+		{
+			name: "check_log_traps",
+			desc: descCheckLogTraps,
+			schema: obj(nil, map[string]any{
+				"project_id": project,
+			}),
+			run: s.checkLogTraps,
 		},
 	}
 }

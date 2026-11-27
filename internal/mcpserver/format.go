@@ -91,3 +91,41 @@ func note(r store.Range) string {
 func detail(e *store.Entry) string {
 	return "#" + strconv.FormatUint(e.ID(), 10) + "\n" + e.Text()
 }
+
+// trapLine is one trap (§7): its id, its conditions in brackets in the
+// order run, nodes, service_name, min_level, pattern, then its state.
+func trapLine(t store.TrapInfo) string {
+	var conds []string
+	c := t.Spec
+	if c.Run != "" {
+		conds = append(conds, "run "+c.Run)
+	}
+	if len(c.Nodes) > 0 {
+		conds = append(conds, "nodes "+strings.Join(c.Nodes, ","))
+	}
+	if c.Service != "" {
+		conds = append(conds, "service_name "+c.Service)
+	}
+	if c.MinLevel != "" {
+		conds = append(conds, "min_level "+c.MinLevel)
+	}
+	if c.Regex {
+		conds = append(conds, "regex "+strconv.Quote(c.Pattern))
+	} else {
+		conds = append(conds, "pattern "+strconv.Quote(c.Pattern))
+	}
+	s := t.ID + " [" + strings.Join(conds, ", ") + "] "
+	since := " since " + t.Set.Local().Format("15:04:05")
+	switch {
+	case t.Caught:
+		s += "caught in " + t.On + ": #" + strconv.FormatUint(t.CaughtID, 10) + " " + t.Headline
+		if t.More > 0 {
+			s += fmt.Sprintf("  (+%d more)", t.More)
+		}
+	case t.On != "":
+		s += "waiting on " + t.On + since
+	default:
+		s += "waiting for the next run" + since
+	}
+	return s
+}

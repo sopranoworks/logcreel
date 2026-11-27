@@ -5,14 +5,13 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-
-	"github.com/sopranoworks/logcreel/internal/config"
 )
 
 // §7: the exact line formats.
@@ -74,9 +73,11 @@ func TestExactOutputFormats(t *testing.T) {
 		t.Errorf("get_log_detail:\n%s\nwant:\n%s", got, want)
 	}
 
-	got := e.call("wait_for_log", M{"pattern": "received"})
-	if !regexp.MustCompile(`^matched run r1 elapsed \d+ms\n#1 ` + regexp.QuoteMeta(c1) + ` INFO node-a  Order 778 received$`).MatchString(got) {
-		t.Errorf("wait_for_log: %q", got)
+	if got, want := e.call("set_log_trap", M{"pattern": "received"}), `t1 [pattern "received"] caught in r1: #1 `+c1+` INFO node-a  Order 778 received`; got != want {
+		t.Errorf("set_log_trap:\n%s\nwant:\n%s", got, want)
+	}
+	if got, want := e.call("check_log_traps", nil), "project shop\nt1 [pattern \"received\"] caught in r1: #1 "+c1+" INFO node-a  Order 778 received"; got != want {
+		t.Errorf("check_log_traps:\n%s\nwant:\n%s", got, want)
 	}
 
 	want = "project shop\nr1  " + started + "  open  auto  2 entries  last #2  node-a"
@@ -91,14 +92,15 @@ func TestExactOutputFormats(t *testing.T) {
 	if got := e.fail("get_surrounding_logs", nil); got != "error: around is required" {
 		t.Errorf("got %q", got)
 	}
-	e.fail("get_log_detail", nil)                        // log_id is required
-	e.fail("grep_logs", M{"count": 0})                   // count must be at least 1
-	e.fail("grep_logs", M{"no_such_parameter": true})    // unknown parameter
-	e.fail("grep_logs", M{"newer_than": "not a number"}) // wrong type
-	e.fail("wait_for_log", M{"pattern": "x\ny", "regex": true, "timeout_seconds": -1})
+	e.fail("get_log_detail", nil)                                    // log_id is required
+	e.fail("grep_logs", M{"count": 0})                               // count must be at least 1
+	e.fail("grep_logs", M{"no_such_parameter": true})                // unknown parameter
+	e.fail("grep_logs", M{"newer_than": "not a number"})             // wrong type
+	e.fail("set_log_trap", M{"pattern": "(x\ny", "regex": true})     // an invalid regex, with a line break in it
+	e.fail("set_log_trap", M{"pattern": "x", "timeout_seconds": 30}) // nothing waits: not a parameter
 }
 
-// §7, §8: six tools, none with an output schema, each with the
+// §7, §8: seven tools, none with an output schema, each with the
 // parameters of §8.
 func TestToolListing(t *testing.T) {
 	e := start(t, nil)
@@ -112,7 +114,8 @@ func TestToolListing(t *testing.T) {
 		"grep_logs":            "count min_level newer_than nodes output pattern project_id regex run_id service_name trace_id",
 		"get_log_detail":       "log_id project_id run_id",
 		"get_surrounding_logs": "after around before nodes project_id run_id service_name",
-		"wait_for_log":         "min_level nodes pattern project_id regex run_id service_name timeout_seconds",
+		"set_log_trap":         "min_level nodes pattern project_id regex run_id service_name",
+		"check_log_traps":      "project_id",
 	}
 	if len(res.Tools) != len(want) {
 		t.Errorf("%d tools, want %d", len(res.Tools), len(want))
@@ -225,10 +228,10 @@ func TestTwoClientsAtOnce(t *testing.T) {
 					for tool, args := range map[string]M{
 						"list_runs": {}, "grep_logs": {"min_level": "ERROR", "pattern": "failure 4", "count": 3},
 						"get_log_detail": {"log_id": 7}, "get_surrounding_logs": {"around": 7},
-						"wait_for_log": {"pattern": "failure 49"},
+						"set_log_trap": {"pattern": "failure 49"}, "check_log_traps": {"project_id": "shop"},
 					} {
 						text, isErr := e.callOn(cs, tool, args)
-						if isErr || !strings.Contains(text, "r1") {
+						if isErr || (!strings.Contains(text, "r1") && tool != "check_log_traps") {
 							t.Errorf("%s: %q", tool, text)
 						}
 					}
@@ -239,61 +242,44 @@ func TestTwoClientsAtOnce(t *testing.T) {
 	wg.Wait()
 }
 
-func elapsed(t *testing.T, text string) time.Duration {
-	t.Helper()
-	m := regexp.MustCompile(`elapsed (\d+)ms`).FindStringSubmatch(text)
-	if m == nil {
-		t.Fatalf("no elapsed milliseconds in %q", text)
-	}
-	var ms int
-	fmt.Sscan(m[1], &ms)
-	return time.Duration(ms) * time.Millisecond
-}
-
-// §8.6: an entry already present matches at once; a later arrival
-// matches when it comes.
-func TestWaitForLogPresentAndLaterArrival(t *testing.T) {
+// §8.6: an entry already present is caught at once; a later arrival is
+// caught when it comes.
+func TestTrapPresentAndLaterArrival(t *testing.T) {
 	e := start(t, nil)
 	s := e.dial()
 	s.send(ev("shop", "node-a", "INFO", "Started OrderService in 3.2s", "service.name", "orders"))
 	e.awaitLast("shop", "r1", 1)
 
-	out := e.call("wait_for_log", M{"pattern": "Started OrderService"})
-	e.contains(out, "matched run r1 elapsed ", "\n#1 ", " INFO node-a  Started OrderService in 3.2s")
-	if d := elapsed(t, out); d > 2*time.Second {
-		t.Errorf("an entry already present took %v", d)
-	}
-	e.contains(e.call("wait_for_log", M{"pattern": `Started \w+ in [\d.]+s`, "regex": true}), "matched run r1 ", "\n#1 ")
+	out := e.trap(M{"pattern": "Started OrderService"})
+	e.contains(out, `t1 [pattern "Started OrderService"] caught in r1: #1 `, " INFO node-a  Started OrderService in 3.2s")
+	e.contains(e.trap(M{"pattern": `Started \w+ in [\d.]+s`, "regex": true}), "t2 [regex "+strconv.Quote(`Started \w+ in [\d.]+s`)+"] caught in r1: #1 ")
 	// Without regex the pattern is a plain substring.
-	e.contains(e.call("wait_for_log", M{"pattern": `Started \w+`, "timeout_seconds": 0}), "timeout after 0s elapsed ")
+	e.contains(e.trap(M{"pattern": `Started \w+`}), "] waiting on r1 since ")
 
-	go func() {
-		time.Sleep(400 * time.Millisecond)
-		s.send(
-			ev("shop", "node-b", "INFO", "Started StockService", "service.name", "stock"),
-			ev("shop", "node-a", "INFO", "Started StockService proxy", "service.name", "orders"),
-			ev("shop", "node-a", "INFO", "Listening on 8080", "service.name", "orders"),
-		)
-	}()
-	begin := time.Now()
-	out = e.call("wait_for_log", M{"project_id": "shop", "run_id": "r1", "pattern": "Listening on \\d+", "regex": true, "timeout_seconds": 20})
-	e.contains(out, "matched run r1 elapsed ", "\n#4 ", "  Listening on 8080")
-	if d := time.Since(begin); d < 300*time.Millisecond || d > 10*time.Second {
-		t.Errorf("a later arrival matched after %v", d)
-	}
-	if d := elapsed(t, out); d < 300*time.Millisecond || d > 10*time.Second {
-		t.Errorf("reported elapsed %v", d)
-	}
-
-	// nodes and service_name restrict what can match.
-	e.contains(e.call("wait_for_log", M{"pattern": "Started StockService", "nodes": []string{"node-a"}}), "\n#3 ")
-	e.contains(e.call("wait_for_log", M{"pattern": "Started", "service_name": "stock"}), "\n#2 ")
-	e.contains(e.call("wait_for_log", M{"pattern": "Listening", "nodes": []string{"node-b"}, "timeout_seconds": 1}), "timeout after 1s")
+	// Set before the line arrives, the trap is waiting; it has caught
+	// once the line has come.
+	e.contains(e.trap(M{"project_id": "shop", "run_id": "r1", "pattern": "Listening on \\d+", "regex": true}),
+		"t4 [run r1, regex "+strconv.Quote("Listening on \\d+")+"] waiting on r1 since ")
+	// nodes and service_name restrict what can be caught.
+	e.contains(e.trap(M{"pattern": "Started StockService", "nodes": []string{"node-a"}}), "t5 [nodes node-a, pattern ", "] waiting on r1 since ")
+	e.contains(e.trap(M{"pattern": "Started", "service_name": "stock"}), "t6 [service_name stock, pattern ", "] waiting on r1 since ")
+	e.contains(e.trap(M{"pattern": "Listening", "nodes": []string{"node-b"}}), "t7 [nodes node-b, pattern ", "] waiting on r1 since ")
+	s.send(
+		ev("shop", "node-b", "INFO", "Started StockService", "service.name", "stock"),
+		ev("shop", "node-a", "INFO", "Started StockService proxy", "service.name", "orders"),
+		ev("shop", "node-a", "INFO", "Listening on 8080", "service.name", "orders"),
+	)
+	e.awaitLast("shop", "r1", 4)
+	e.contains(e.trapLine("shop", "t4"), "] caught in r1: #4 ", "  Listening on 8080")
+	e.contains(e.trapLine("shop", "t5"), "] caught in r1: #3 ")
+	e.contains(e.trapLine("shop", "t6"), "] caught in r1: #2 ")
+	e.contains(e.trapLine("shop", "t7"), "] waiting on r1 since ")
+	e.contains(e.trapLine("shop", "t3"), "] waiting on r1 since ")
 }
 
-// §8.6: with the latest run closed, wait_for_log waits for the next run
-// to start instead of matching the previous execution.
-func TestWaitForLogWaitsPastClosedRun(t *testing.T) {
+// §8.6: with the latest run closed, a trap takes the next run to start
+// instead of catching the previous execution.
+func TestTrapWaitsPastClosedRun(t *testing.T) {
 	e := start(t, nil)
 	s := e.dial()
 	s.send(ev("shop", "node-a", "INFO", "Server ready"))
@@ -301,136 +287,17 @@ func TestWaitForLogWaitsPastClosedRun(t *testing.T) {
 	s.close()
 	e.awaitState("shop", "r1", "closed")
 
-	go func() {
-		time.Sleep(400 * time.Millisecond)
-		s2 := e.dial()
-		s2.send(ev("shop", "node-a", "INFO", "booting"), ev("shop", "node-a", "INFO", "Server ready"))
-	}()
-	out := e.call("wait_for_log", M{"pattern": "Server ready", "timeout_seconds": 20})
-	e.contains(out, "matched run r2 elapsed ", "\n#2 ", "  Server ready")
-	if d := elapsed(t, out); d < 300*time.Millisecond {
-		t.Errorf("matched after %v: that is the previous execution", d)
-	}
+	e.contains(e.trap(M{"pattern": "Server ready"}), `t1 [pattern "Server ready"] waiting for the next run since `)
+	s2 := e.dial()
+	s2.send(ev("shop", "node-a", "INFO", "booting"), ev("shop", "node-a", "INFO", "Server ready"))
+	e.awaitLast("shop", "r2", 2)
+	e.contains(e.trapLine("shop", "t1"), "] caught in r2: #2 ", "  Server ready")
 
 	// Naming the closed run searches it.
-	e.contains(e.call("wait_for_log", M{"pattern": "Server ready", "run_id": "r1"}), "matched run r1 elapsed ", "\n#1 ")
+	e.contains(e.trap(M{"pattern": "Server ready", "run_id": "r1"}), `t2 [run r1, pattern "Server ready"] caught in r1: #1 `)
 
-	// A run just created by start_new_run is empty, never closed: it is
-	// the target, and the old run's entries do not match.
+	// A run just created by start_new_run is empty, never closed: the
+	// trap is on it, and the old runs' entries are not caught.
 	e.call("start_new_run", nil)
-	e.contains(e.call("wait_for_log", M{"pattern": "Server ready", "timeout_seconds": 1}), "timeout after 1s elapsed ")
-}
-
-// §8.6: timeout, the maximum, and an invalid regex.
-func TestWaitForLogTimeoutAndInvalidRegex(t *testing.T) {
-	e := start(t, func(c *config.Config) { c.Output.WaitTimeoutMaxSeconds = 2 })
-	s := e.dial()
-	s.send(ev("shop", "node-a", "INFO", "hello"))
-	e.awaitLast("shop", "r1", 1)
-
-	begin := time.Now()
-	out := e.call("wait_for_log", M{"pattern": "never logged", "timeout_seconds": 1})
-	if !regexp.MustCompile(`^timeout after 1s elapsed [1-3]\d\d\dms$`).MatchString(out) {
-		t.Errorf("got %q", out)
-	}
-	if d := time.Since(begin); d < time.Second || d > 5*time.Second {
-		t.Errorf("timed out after %v", d)
-	}
-
-	// timeout_seconds is at most wait_timeout_max_seconds.
-	begin = time.Now()
-	out = e.call("wait_for_log", M{"pattern": "never logged", "timeout_seconds": 3600})
-	if !regexp.MustCompile(`^timeout after 2s elapsed [2-4]\d\d\dms$`).MatchString(out) {
-		t.Errorf("got %q", out)
-	}
-	if d := time.Since(begin); d > 10*time.Second {
-		t.Errorf("timed out after %v", d)
-	}
-
-	begin = time.Now()
-	got := e.fail("wait_for_log", M{"pattern": "(unclosed", "regex": true, "timeout_seconds": 2})
-	if !strings.HasPrefix(got, "error: invalid regex: ") {
-		t.Errorf("got %q", got)
-	}
-	if d := time.Since(begin); d > time.Second {
-		t.Errorf("an invalid regex took %v, want an immediate error", d)
-	}
-	e.fail("wait_for_log", M{"regex": true}) // pattern is required
-}
-
-// §8.6, §10: a blocked wait_for_log holds up neither receipt nor other
-// tools, on its own session or another.
-func TestBlockedWaitForLogHoldsNothingUp(t *testing.T) {
-	e := start(t, nil)
-	s := e.dial()
-	s.send(ev("shop", "node-a", "INFO", "hello"))
-	e.awaitLast("shop", "r1", 1)
-
-	type result struct {
-		text  string
-		isErr bool
-	}
-	blocked := make(chan result, 3)
-	for _, cs := range []*mcp.ClientSession{e.a, e.a, e.b} {
-		go func() {
-			text, isErr := e.callOn(cs, "wait_for_log", M{"project_id": "shop", "pattern": "release the waiters", "timeout_seconds": 30})
-			blocked <- result{text, isErr}
-		}()
-	}
-	time.Sleep(300 * time.Millisecond) // let them block
-
-	other := e.dial()
-	other.send(ev("other", "node-z", "INFO", "another project"))
-	e.awaitLast("other", "r1", 1)
-
-	begin := time.Now()
-	for i := 0; i < 200; i++ {
-		s.send(ev("shop", "node-a", "ERROR", fmt.Sprint("while blocked ", i)))
-	}
-	e.awaitLast("shop", "r1", 201) // receipt goes on
-	shop := func(extra M) M {
-		m := M{"project_id": "shop"}
-		for k, v := range extra {
-			m[k] = v
-		}
-		return m
-	}
-	for _, cs := range []*mcp.ClientSession{e.a, e.b} {
-		for _, c := range []struct {
-			tool string
-			args M
-		}{
-			{"list_runs", M{}},
-			{"grep_logs", shop(M{"min_level": "ERROR"})},
-			{"grep_logs", shop(M{"pattern": "while blocked 199", "output": "count"})},
-			{"get_log_detail", shop(M{"log_id": 201})},
-			{"get_surrounding_logs", shop(M{"around": 201})},
-			{"wait_for_log", shop(M{"pattern": "while blocked 7"})},
-			{"start_new_run", M{"project_id": "other", "label": "meanwhile"}},
-		} {
-			if text, isErr := e.callOn(cs, c.tool, c.args); isErr {
-				t.Errorf("%s while a wait is blocked: %s", c.tool, text)
-			}
-		}
-	}
-	if d := time.Since(begin); d > 5*time.Second {
-		t.Errorf("receipt and tools took %v while wait_for_log was blocked", d)
-	}
-	select {
-	case r := <-blocked:
-		t.Fatalf("a waiter returned early: %q", r.text)
-	default:
-	}
-
-	s.send(ev("shop", "node-a", "INFO", "release the waiters"))
-	for i := 0; i < 3; i++ {
-		select {
-		case r := <-blocked:
-			if r.isErr || !strings.Contains(r.text, "matched run r1 elapsed ") || !strings.Contains(r.text, "\n#202 ") {
-				t.Errorf("waiter: %q", r.text)
-			}
-		case <-time.After(20 * time.Second):
-			t.Fatal("a blocked wait_for_log did not return")
-		}
-	}
+	e.contains(e.trap(M{"pattern": "Server ready"}), `t3 [pattern "Server ready"] waiting on r3 since `)
 }

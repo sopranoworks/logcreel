@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 )
 
 // Specification revision 7 as amended after directive 007: a column is
@@ -62,28 +61,18 @@ func TestTraceIDIsInTheText(t *testing.T) {
 	grep(M{"trace_id": "nested-88", "pattern": "nested-88"}, "3", 1)
 	grep(M{"trace_id": "4bf92f3577b34da"}, "", 0)
 
-	// wait_for_log reaches it too: in an entry already held, and in one
+	// set_log_trap reaches it too: in an entry already held, and in one
 	// that arrives.
-	e.contains(e.call("wait_for_log", M{"pattern": "traceId=second-candidate-77", "timeout_seconds": 0}), "matched run r1 ", "\n#2 ")
-	done := make(chan string, 1)
-	go func() {
-		text, _ := e.callOn(e.b, "wait_for_log", M{"project_id": "shop", "pattern": "trace.id=late-99", "timeout_seconds": 20})
-		done <- text
-	}()
-	time.Sleep(200 * time.Millisecond)
+	e.contains(e.trap(M{"pattern": "traceId=second-candidate-77"}), "] caught in r1: #2 ")
+	out := e.trap(M{"project_id": "shop", "pattern": "trace.id=late-99"})
+	e.contains(out, "] waiting on r1 since ")
+	id := trapID(out)
 	s.send(ev("shop", "node-a", "INFO", "late-99 is only in this message"))
-	select {
-	case text := <-done:
-		t.Fatalf("the wait ended early: %q", text)
-	case <-time.After(200 * time.Millisecond):
-	}
+	e.awaitLast("shop", "r1", 6)
+	e.contains(e.trapLine("shop", id), "] waiting on r1 since ")
 	s.send(ev("shop", "node-a", "INFO", "traced", "trace.id", "late-99"))
-	select {
-	case text := <-done:
-		e.contains(text, "matched run r1 elapsed ", "\n#7 ", " INFO node-a  traced")
-	case <-time.After(20 * time.Second):
-		t.Fatal("wait_for_log did not match the trace id of a new arrival")
-	}
+	e.awaitLast("shop", "r1", 7)
+	e.contains(e.trapLine("shop", id), "] caught in r1: #7 ", " INFO node-a  traced")
 }
 
 // §4.2: the fields mapped as project_id and run_id produce no key=value
@@ -121,13 +110,13 @@ func TestProjectAndRunAreNotInTheText(t *testing.T) {
 	detail("ext:par3", " - node-c -\nnested\nlogcreel.extra=kept")
 	detail("ext:par4", " - node-d -\nthird candidates, nested")
 
-	// So pattern does not reach them, in grep_logs or in wait_for_log.
+	// So pattern does not reach them, in grep_logs or in set_log_trap.
 	for _, run := range []string{"r1", "ext:par1", "ext:par2", "ext:par3", "ext:par4"} {
 		for _, pattern := range []string{"logcreel.project", "logcreel.run", "shop", "par", "projectId", "runId", "run.id"} {
 			out := e.call("grep_logs", M{"run_id": run, "pattern": pattern})
 			e.wantIDs(out, "")
 			e.contains(out, "\n0 matches, 0 shown")
-			e.contains(e.call("wait_for_log", M{"run_id": run, "pattern": pattern, "timeout_seconds": 0}), "timeout after 0s")
+			e.contains(e.trap(M{"run_id": run, "pattern": pattern}), "] waiting on "+run+" since ")
 		}
 		out := e.call("grep_logs", M{"run_id": run})
 		e.wantIDs(out, "1")
@@ -186,40 +175,26 @@ func TestAnchorsMatchPerLine(t *testing.T) {
 	if got, want := e.fail("grep_logs", M{"pattern": `^(unclosed$`, "regex": true}), "error: invalid regex: error parsing regexp: missing closing ): `^(unclosed$`"; got != want {
 		t.Errorf("invalid regex: %q, want %q", got, want)
 	}
-	if got, want := e.fail("wait_for_log", M{"pattern": `^(unclosed$`, "regex": true}), "error: invalid regex: error parsing regexp: missing closing ): `^(unclosed$`"; got != want {
+	if got, want := e.fail("set_log_trap", M{"pattern": `^(unclosed$`, "regex": true}), "error: invalid regex: error parsing regexp: missing closing ): `^(unclosed$`"; got != want {
 		t.Errorf("invalid regex: %q, want %q", got, want)
 	}
 
-	// wait_for_log matches the same way: among the entries held ...
-	wait := func(args M) string {
-		args["timeout_seconds"] = 0
-		return e.call("wait_for_log", args)
-	}
-	e.contains(wait(M{"pattern": `^items: 3$`, "regex": true}), "matched run r1 ", "\n#1 ")
-	e.contains(wait(M{"pattern": `^Caused by: java\.net\.ConnectException: Connection refused$`, "regex": true}), "\n#2 ")
-	e.contains(wait(M{"pattern": `^labels\.tenant=acme$`, "regex": true, "min_level": "WARN"}), "\n#2 ")
-	e.contains(wait(M{"pattern": `^\d\d:\d\d:\d\d\.\d{3} INFO node-b  items: 3 of them$`, "regex": true}), "\n#3 ")
-	e.contains(wait(M{"pattern": `^items$`, "regex": true}), "timeout after 0s")
-	e.contains(wait(M{"pattern": `^items: 3$`}), "timeout after 0s")
+	// set_log_trap matches the same way: among the entries held ...
+	e.contains(e.trap(M{"pattern": `^items: 3$`, "regex": true}), "] caught in r1: #1 ")
+	e.contains(e.trap(M{"pattern": `^Caused by: java\.net\.ConnectException: Connection refused$`, "regex": true}), "] caught in r1: #2 ")
+	e.contains(e.trap(M{"pattern": `^labels\.tenant=acme$`, "regex": true, "min_level": "WARN"}), "] caught in r1: #2 ")
+	e.contains(e.trap(M{"pattern": `^\d\d:\d\d:\d\d\.\d{3} INFO node-b  items: 3 of them$`, "regex": true}), "] caught in r1: #3 ")
+	e.contains(e.trap(M{"pattern": `^items$`, "regex": true}), "] waiting on r1 since ")
+	e.contains(e.trap(M{"pattern": `^items: 3$`}), "] waiting on r1 since ")
 
 	// ... and in a new arrival.
-	done := make(chan string, 1)
-	go func() {
-		text, _ := e.callOn(e.b, "wait_for_log", M{"project_id": "shop", "pattern": `^Server ready$`, "regex": true, "timeout_seconds": 20})
-		done <- text
-	}()
-	time.Sleep(200 * time.Millisecond)
+	out := e.trap(M{"project_id": "shop", "pattern": `^Server ready$`, "regex": true})
+	e.contains(out, "] waiting on r1 since ")
+	id := trapID(out)
 	s.send(ev("shop", "node-b", "INFO", "Server ready soon\nnot Server ready"))
-	select {
-	case text := <-done:
-		t.Fatalf("the wait ended early: %q", text)
-	case <-time.After(200 * time.Millisecond):
-	}
+	e.awaitLast("shop", "r1", 4)
+	e.contains(e.trapLine("shop", id), "] waiting on r1 since ")
 	s.send(ev("shop", "node-b", "INFO", "Listening on 8080\nServer ready\nin 2.1s"))
-	select {
-	case text := <-done:
-		e.contains(text, "matched run r1 elapsed ", "\n#5 ", " INFO node-b  Listening on 8080  [+2 lines]")
-	case <-time.After(20 * time.Second):
-		t.Fatal("wait_for_log did not match one line of a multi-line text")
-	}
+	e.awaitLast("shop", "r1", 5)
+	e.contains(e.trapLine("shop", id), "] caught in r1: #5 ", " INFO node-b  Listening on 8080  [+2 lines]")
 }

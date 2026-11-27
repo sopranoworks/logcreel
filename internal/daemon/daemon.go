@@ -83,7 +83,7 @@ func StartWith(cfg *config.Config, stderr io.Writer) (*Daemon, error) {
 		done:  make(chan struct{}),
 	}
 	mux := http.NewServeMux()
-	mux.Handle(cfg.Server.MCPEndpoint, mcpserver.NewHandler(d.Store, cfg.Output, d.usage))
+	mux.Handle(cfg.Server.MCPEndpoint, mcpserver.NewHandler(d.Store, d.usage))
 	d.http = &http.Server{Handler: mux}
 
 	d.wg.Add(3)

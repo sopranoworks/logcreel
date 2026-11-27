@@ -86,16 +86,16 @@ func TestStartNewRunCreatesProject(t *testing.T) {
 	}
 }
 
-// §4.1, §5.3, §8.6: wait_for_log creates a project that is not yet held
-// and waits for its first run; every other tool answers error: for a
-// project not held.
-func TestWaitForLogCreatesProjectAndWaitsForFirstRun(t *testing.T) {
+// §4.1, §5.3, §8.6: set_log_trap creates a project that is not yet held
+// and its trap takes the project's first run; every other tool answers
+// error: for a project not held.
+func TestSetLogTrapCreatesProjectAndTakesFirstRun(t *testing.T) {
 	e := start(t, nil)
-	if got := e.fail("wait_for_log", M{"pattern": "x"}); got != "error: no projects are held" {
+	if got := e.fail("set_log_trap", M{"pattern": "x"}); got != "error: no projects are held" {
 		t.Errorf("got %q", got)
 	}
 	for tool, args := range map[string]M{
-		"list_runs": {}, "grep_logs": {},
+		"list_runs": {}, "grep_logs": {}, "check_log_traps": {},
 		"get_log_detail": {"log_id": 1}, "get_surrounding_logs": {"around": 1},
 	} {
 		args["project_id"] = "later"
@@ -107,33 +107,22 @@ func TestWaitForLogCreatesProjectAndWaitsForFirstRun(t *testing.T) {
 		t.Errorf("a failed call created a project: %q", got)
 	}
 
-	// Started before the project's first log; matches the first run's entry.
-	go func() {
-		time.Sleep(400 * time.Millisecond)
-		s := e.dial()
-		s.send(ev("later", "node-a", "INFO", "booting"), ev("later", "node-a", "INFO", "Server ready"))
-	}()
-	out := e.call("wait_for_log", M{"project_id": "later", "pattern": "Server ready", "timeout_seconds": 20})
-	e.contains(out, "matched run r1 elapsed ", "\n#2 ", " INFO node-a  Server ready")
-	if d := elapsed(t, out); d < 300*time.Millisecond {
-		t.Errorf("matched after %v, before the first log was sent", d)
-	}
+	// Set before the project's first log; it catches the first run's entry.
+	e.contains(e.trap(M{"project_id": "later", "pattern": "Server ready"}), `t1 [pattern "Server ready"] waiting for the next run since `)
+	s := e.dial()
+	s.send(ev("later", "node-a", "INFO", "booting"), ev("later", "node-a", "INFO", "Server ready"))
+	e.awaitLast("later", "r1", 2)
+	e.contains(e.trapLine("later", "t1"), "] caught in r1: #2 ", " INFO node-a  Server ready")
 
 	// The first run may be of any kind.
-	go func() {
-		time.Sleep(300 * time.Millisecond)
-		s := e.dial()
-		s.send(ev("parallel", "node-a", "INFO", "Server ready", "logcreel.run", "p1"))
-	}()
-	e.contains(e.call("wait_for_log", M{"project_id": "parallel", "pattern": "Server ready", "timeout_seconds": 20}),
-		"matched run ext:p1 elapsed ", "\n#1 ")
+	e.contains(e.trap(M{"project_id": "parallel", "pattern": "Server ready"}), "] waiting for the next run since ")
+	s.send(ev("parallel", "node-a", "INFO", "Server ready", "logcreel.run", "p1"))
+	e.awaitLast("parallel", "ext:p1", 1)
+	e.contains(e.trapLine("parallel", "t1"), "] caught in ext:p1: #1 ")
 
-	// With nothing arriving it times out, and the project is held with no
-	// run yet.
-	out = e.call("wait_for_log", M{"project_id": "quiet", "pattern": "Server ready", "timeout_seconds": 1})
-	if !regexp.MustCompile(`^timeout after 1s elapsed [1-3]\d\d\dms$`).MatchString(out) {
-		t.Errorf("got %q", out)
-	}
+	// With nothing arriving the trap goes on waiting, and the project is
+	// held with no run yet.
+	e.contains(e.trap(M{"project_id": "quiet", "pattern": "Server ready"}), "] waiting for the next run since ")
 	if got := e.call("list_runs", M{"project_id": "quiet"}); got != "project quiet" {
 		t.Errorf("list_runs = %q", got)
 	}
@@ -141,22 +130,12 @@ func TestWaitForLogCreatesProjectAndWaitsForFirstRun(t *testing.T) {
 	if got := e.fail("grep_logs", M{"project_id": "quiet"}); got != `error: project "quiet" has no runs` {
 		t.Errorf("got %q", got)
 	}
-	// Its first run can still be waited for, and start_new_run makes r1.
-	done := make(chan string, 1)
-	go func() {
-		text, _ := e.callOn(e.b, "wait_for_log", M{"project_id": "quiet", "pattern": "Server ready", "timeout_seconds": 20})
-		done <- text
-	}()
-	time.Sleep(200 * time.Millisecond)
+	// start_new_run makes r1, which the trap takes; it catches there.
 	e.contains(e.call("start_new_run", M{"project_id": "quiet"}), "run r1 project quiet ")
-	s := e.dial()
+	e.contains(e.trapLine("quiet", "t1"), "] waiting on r1 since ")
 	s.send(ev("quiet", "node-a", "INFO", "Server ready"))
-	select {
-	case text := <-done:
-		e.contains(text, "matched run r1 elapsed ", "\n#1 ")
-	case <-time.After(15 * time.Second):
-		t.Fatal("wait_for_log did not return")
-	}
+	e.awaitLast("quiet", "r1", 1)
+	e.contains(e.trapLine("quiet", "t1"), "] caught in r1: #1 ")
 }
 
 // §2: all state is in memory and is lost on restart: a new daemon on the
@@ -203,8 +182,8 @@ func TestStateIsLostOnRestart(t *testing.T) {
 }
 
 // §5.2, limitation: with a connection kept open and no start_new_run,
-// the run never closes, the next execution stays in it, and wait_for_log
-// matches the earlier execution's entry.
+// the run never closes, the next execution stays in it, and a trap set
+// without run_id catches the earlier execution's entry.
 func TestRunNeverClosesWhileConnectionStaysOpen(t *testing.T) {
 	e := start(t, nil)
 	db, app := e.dial(), e.dial()
@@ -220,14 +199,11 @@ func TestRunNeverClosesWhileConnectionStaysOpen(t *testing.T) {
 		t.Fatalf("runs = %v, want r1 still open", r)
 	}
 
-	// The agent starts the application again and waits for it, without
-	// start_new_run. Before the new process has logged anything the wait
-	// already matches the previous execution's entry.
-	out := e.call("wait_for_log", M{"pattern": "Server ready", "timeout_seconds": 10})
-	e.contains(out, "matched run r1 elapsed ", "\n#2 ", " INFO app  Server ready")
-	if d := elapsed(t, out); d > 2*time.Second {
-		t.Errorf("matched after %v", d)
-	}
+	// The agent starts the application again and sets a trap for it,
+	// without start_new_run. Before the new process has logged anything
+	// the trap has already caught the previous execution's entry.
+	out := e.trap(M{"pattern": "Server ready"})
+	e.contains(out, `t1 [pattern "Server ready"] caught in r1: #2 `, " INFO app  Server ready")
 
 	// The new process's logs go into the same run.
 	app2 := e.dial()

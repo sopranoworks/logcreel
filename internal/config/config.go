@@ -38,7 +38,7 @@ func (d *Duration) UnmarshalYAML(n *yaml.Node) error {
 type Config struct {
 	Server   Server   `yaml:"server"`
 	Storage  Storage  `yaml:"storage"`
-	Output   Output   `yaml:"output"`
+	Traps    Traps    `yaml:"traps"`
 	UsageLog UsageLog `yaml:"usage_log"`
 	Mapping  Mapping  `yaml:"json_mapping"`
 }
@@ -63,9 +63,9 @@ type Storage struct {
 	ContextAfter        int      `yaml:"context_after"`
 }
 
-// Output holds the output settings.
-type Output struct {
-	WaitTimeoutMaxSeconds int `yaml:"wait_timeout_max_seconds"`
+// Traps holds the settings of log traps (§8.6).
+type Traps struct {
+	TTL Duration `yaml:"ttl"` // a trap is removed this long after it was set
 }
 
 // UsageLog holds the settings of the usage log of tool calls (§11).
@@ -135,8 +135,8 @@ func Default() *Config {
 			ContextBefore:       30,
 			ContextAfter:        5,
 		},
-		Output: Output{
-			WaitTimeoutMaxSeconds: 300,
+		Traps: Traps{
+			TTL: Duration(time.Hour),
 		},
 		UsageLog: UsageLog{
 			Enabled:  usageLogEnabledByDefault,
@@ -204,7 +204,7 @@ func (c *Config) Validate() error {
 		{"storage.general_ttl", int64(s.GeneralTTL)},
 		{"storage.error_ttl", int64(s.ErrorTTL)},
 		{"storage.empty_project_release", int64(s.EmptyProjectRelease)},
-		{"output.wait_timeout_max_seconds", int64(c.Output.WaitTimeoutMaxSeconds)},
+		{"traps.ttl", int64(c.Traps.TTL)},
 		{"usage_log.max_bytes", c.UsageLog.MaxBytes},
 	} {
 		if v.n <= 0 {

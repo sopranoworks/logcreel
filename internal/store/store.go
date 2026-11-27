@@ -1,5 +1,5 @@
 // Package store holds LogCreel's in-memory state: projects, runs, entries
-// and the two buckets of each project.
+// the two buckets of each project and its traps.
 package store
 
 import (
@@ -35,6 +35,7 @@ const (
 // Store is the whole daemon's state.
 type Store struct {
 	st      config.Storage
+	trapTTL time.Duration
 	mapper  *mapper
 	builtin *mapper
 	now     func() time.Time
@@ -54,6 +55,7 @@ type Store struct {
 func New(cfg *config.Config) *Store {
 	return &Store{
 		st:           cfg.Storage,
+		trapTTL:      time.Duration(cfg.Traps.TTL),
 		mapper:       newMapper(cfg.Mapping),
 		builtin:      newMapper(config.DefaultMapping()),
 		now:          time.Now,
@@ -69,7 +71,8 @@ func (s *Store) TotalBytes() int64 { return s.total.Load() }
 // MaxLineBytes is the largest line that is read whole (§4.5).
 func (s *Store) MaxLineBytes() int { return int(s.st.GeneralBucketBytes) }
 
-// Project is one project: a general bucket, an error bucket and its runs.
+// Project is one project: a general bucket, an error bucket, its runs
+// and its traps (§4.1).
 type Project struct {
 	s    *Store
 	name string
@@ -87,14 +90,18 @@ type Project struct {
 	errors   deque[*errRec]
 	errBytes int64
 
-	live       int // live entries
-	emptySince time.Time
+	live       int       // live entries
+	emptySince time.Time // since when the project has held no entries and no trap
 	lastUpdate atomic.Int64
 
-	conns   map[*Conn]*membership
-	notify  chan struct{}
-	waiters atomic.Int32
+	traps []*trap // in id order
+	trapN int     // traps set so far; ids are never reused
+
+	conns map[*Conn]*membership
 }
+
+// empty reports whether the project holds no entries and no trap.
+func (p *Project) empty() bool { return p.live == 0 && len(p.traps) == 0 }
 
 // Run is one box of logs within a project (§5).
 type Run struct {
@@ -169,7 +176,6 @@ func (c *Conn) Close() {
 				m.run.members--
 			}
 			delete(p.conns, c)
-			p.wake()
 		}
 		p.mu.Unlock()
 	}
@@ -271,7 +277,6 @@ func (s *Store) lockProject(name string, now time.Time) *Project {
 					name:       strings.Clone(name),
 					byID:       map[string]*Run{},
 					conns:      map[*Conn]*membership{},
-					notify:     make(chan struct{}),
 					emptySince: now,
 				}
 				s.projects[name] = p
@@ -283,15 +288,6 @@ func (s *Store) lockProject(name string, now time.Time) *Project {
 			return p
 		}
 		p.mu.Unlock()
-	}
-}
-
-// wake releases every blocked wait_for_log on the project. The project
-// lock is held for writing.
-func (p *Project) wake() {
-	if p.waiters.Load() > 0 {
-		close(p.notify)
-		p.notify = make(chan struct{})
 	}
 }
 
@@ -308,7 +304,12 @@ func (p *Project) newRun(id, label, boundary string, now time.Time) *Run {
 	}
 	p.runs = append(p.runs, r)
 	p.byID[id] = r
-	p.wake()
+	// The traps waiting for the next run take this one (§8.6).
+	for _, t := range p.traps {
+		if t.run == nil {
+			t.run = r
+		}
+	}
 	return r
 }
 
@@ -439,9 +440,15 @@ func (p *Project) insert(run *Run, cv converted, now time.Time) {
 		nd.recent.pop()
 	}
 
+	// The traps on this run are matched on receipt (§10).
+	for _, t := range p.traps {
+		if t.run == run {
+			t.offer(e)
+		}
+	}
+
 	p.emptySince = time.Time{}
 	p.lastUpdate.Store(now.UnixNano())
-	p.wake()
 }
 
 // addContext makes the error bucket reference x as context of r, removing
@@ -485,7 +492,7 @@ func (p *Project) free(x *Entry) {
 	p.live--
 	x.run.held--
 	p.s.total.Add(-x.size())
-	if p.live == 0 {
+	if p.empty() {
 		p.emptySince = p.s.now()
 	}
 }
@@ -516,8 +523,10 @@ func (p *Project) dropErrorFront() {
 	r.ctx = nil
 }
 
-// expire applies both TTLs. The project lock is held for writing.
+// expire applies both TTLs and the traps' ttl. The project lock is held
+// for writing.
 func (p *Project) expire(now time.Time) {
+	p.expireTraps(now)
 	st := &p.s.st
 	cut := now.Add(-time.Duration(st.GeneralTTL)).UnixNano()
 	for p.general.len() > 0 && p.general.front().arrival <= cut {
@@ -570,7 +579,7 @@ func (s *Store) largeRelease(freed, before int64) bool {
 }
 
 // Sweep applies the TTLs to every project and releases projects that have
-// been empty for empty_project_release.
+// held no entries and no trap for empty_project_release.
 func (s *Store) Sweep() {
 	now := s.now()
 	before := s.total.Load()
@@ -584,7 +593,7 @@ func (s *Store) Sweep() {
 	for _, p := range ps {
 		p.mu.Lock()
 		p.expire(now)
-		stale := p.live == 0 && !p.emptySince.IsZero() &&
+		stale := p.empty() && !p.emptySince.IsZero() &&
 			now.Sub(p.emptySince) >= time.Duration(s.st.EmptyProjectRelease)
 		p.mu.Unlock()
 		if !stale {
@@ -592,10 +601,9 @@ func (s *Store) Sweep() {
 		}
 		s.mu.Lock()
 		p.mu.Lock()
-		if p.live == 0 && !p.released && s.projects[p.name] == p {
+		if p.empty() && !p.released && s.projects[p.name] == p {
 			p.released = true
 			delete(s.projects, p.name)
-			p.wake()
 			released = true
 		}
 		p.mu.Unlock()

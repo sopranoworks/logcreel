@@ -179,7 +179,7 @@ func TestEntryText(t *testing.T) {
 
 // §8.3, §8.6: pattern is matched against everything an agent can see of
 // an entry: the root cause, a stack frame and a key=value line, by
-// grep_logs and by wait_for_log.
+// grep_logs and by set_log_trap.
 func TestPatternReachesTraceAndFields(t *testing.T) {
 	e := start(t, nil)
 	s := e.dial()
@@ -219,7 +219,7 @@ func TestPatternReachesTraceAndFields(t *testing.T) {
 	check("grep_logs", M{"pattern": `(?m)^labels\.tenant=(acme|other)$`, "regex": true, "min_level": "ERROR"}, "2 4", all(2))
 	check("grep_logs", M{"pattern": "labels.tenant=ACME"}, "", all(0))
 
-	// wait_for_log matches each of these among the entries already held.
+	// set_log_trap catches each of these among the entries already held.
 	for pattern, id := range map[string]int{
 		"ConnectException":                       2,
 		"java.io.IOException: wrapped":           2,
@@ -227,36 +227,25 @@ func TestPatternReachesTraceAndFields(t *testing.T) {
 		"labels.tenant=other":                    3,
 		"labels.order=778":                       2,
 	} {
-		got := e.call("wait_for_log", M{"pattern": pattern, "timeout_seconds": 0})
-		e.contains(got, "matched run r1 ", fmt.Sprintf("\n#%d ", id))
+		e.contains(e.trap(M{"pattern": pattern}), fmt.Sprintf("] caught in r1: #%d ", id))
 	}
-	e.contains(e.call("wait_for_log", M{"pattern": `(?m)^Caused by: java\.net\.\w+Exception`, "regex": true, "nodes": []string{"node-b"}, "timeout_seconds": 0}), "\n#4 ")
+	e.contains(e.trap(M{"pattern": `(?m)^Caused by: java\.net\.\w+Exception`, "regex": true, "nodes": []string{"node-b"}}), "] caught in r1: #4 ")
 
-	// And in a new arrival: a wait blocked on a root cause, a frame and
-	// a field ends when an entry carrying it arrives.
+	// And in a new arrival: a trap set for a root cause, a frame and a
+	// field catches when an entry carrying it arrives.
 	for i, pattern := range []string{"java.sql.SQLTransientException: deadlock 0", "at com.example.Stock.reserve(Stock.java:31)", "labels.warehouse=north-2"} {
-		done := make(chan string, 1)
-		go func() {
-			text, _ := e.callOn(e.b, "wait_for_log", M{"project_id": "shop", "pattern": pattern, "timeout_seconds": 20})
-			done <- text
-		}()
-		time.Sleep(200 * time.Millisecond)
+		out := e.trap(M{"project_id": "shop", "pattern": pattern})
+		e.contains(out, "] waiting on r1 since ")
+		id := trapID(out)
 		s.send(ev("shop", "node-a", "INFO", "nothing of the kind"))
-		select {
-		case text := <-done:
-			t.Fatalf("the wait for %q ended early: %q", pattern, text)
-		case <-time.After(200 * time.Millisecond):
-		}
+		e.awaitLast("shop", "r1", 5+2*i)
+		e.contains(e.trapLine("shop", id), "] waiting on r1 since ")
 		s.send(ev("shop", "node-b", "ERROR", "Stock update failed", "error.stack_trace",
 			fmt.Sprintf("java.lang.RuntimeException: update failed\n\tat com.example.Stock.reserve(Stock.java:3%d)\nCaused by: java.sql.SQLTransientException: deadlock %d\n", i, i),
 			"labels", M{"warehouse": fmt.Sprint("north-", i)}))
-		select {
-		case text := <-done:
-			e.contains(text, "matched run r1 elapsed ", fmt.Sprintf("\n#%d ", 6+2*i),
-				fmt.Sprintf(" ERROR node-b  Stock update failed  ! java.lang.RuntimeException: update failed  <- java.sql.SQLTransientException: deadlock %d", i))
-		case <-time.After(20 * time.Second):
-			t.Fatalf("wait_for_log did not match %q", pattern)
-		}
+		e.awaitLast("shop", "r1", 6+2*i)
+		e.contains(e.trapLine("shop", id), fmt.Sprintf("] caught in r1: #%d ", 6+2*i),
+			fmt.Sprintf(" ERROR node-b  Stock update failed  ! java.lang.RuntimeException: update failed  <- java.sql.SQLTransientException: deadlock %d", i))
 	}
 }
 

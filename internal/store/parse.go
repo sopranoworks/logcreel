@@ -334,6 +334,9 @@ func ParseLevel(s string) (int, bool) {
 	return r, ok
 }
 
+// LevelName is the name of a rank ParseLevel returned.
+func LevelName(rank int) string { return rankNames[rank] }
+
 // levelRank is the rank of a normalised level: an unknown or absent one
 // ranks as INFO (§6.1).
 func levelRank(level string) int {

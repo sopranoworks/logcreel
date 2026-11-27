@@ -234,7 +234,7 @@ func (u *usage) arrive(s *sender, n int, lines ...string) {
 	})
 }
 
-// §11: each of the six tools produces exactly one line, with the fields
+// §11: each of the seven tools produces exactly one line, with the fields
 // in order and the values of the call; the text returned is not
 // recorded.
 func TestUsageLogOneLinePerToolCall(t *testing.T) {
@@ -263,7 +263,8 @@ func TestUsageLogOneLinePerToolCall(t *testing.T) {
 	if r.OutLines < 4 {
 		t.Errorf("get_log_detail: out_lines %d for:\n%s", r.OutLines, detail)
 	}
-	u.did(a, client, "wait_for_log", M{"pattern": "Server ready", "nodes": []string{"node-b"}, "timeout_seconds": 5}, "shop", "r1")
+	u.did(a, client, "set_log_trap", M{"pattern": "Server ready", "nodes": []string{"node-b"}}, "shop", "r1")
+	u.did(a, client, "check_log_traps", M{}, "shop", "null")
 	u.did(a, client, "start_new_run", M{"label": "after <fix> 2"}, "shop", "r2")
 
 	// Nothing of what a tool returned is in the log, only its size.
@@ -273,8 +274,8 @@ func TestUsageLogOneLinePerToolCall(t *testing.T) {
 			t.Errorf("the usage log has %q of a tool's output", gone)
 		}
 	}
-	if n := len(fileLines(t, u.path)); n != 8 {
-		t.Errorf("%d lines for 8 calls", n)
+	if n := len(fileLines(t, u.path)); n != 9 {
+		t.Errorf("%d lines for 9 calls", n)
 	}
 }
 
@@ -287,14 +288,12 @@ func TestUsageLogTwoClientsAtOnce(t *testing.T) {
 	if a.ID() == b.ID() {
 		t.Fatalf("both sessions have the id %q", a.ID())
 	}
-	// Both calls block on the same wait, so neither returns before the
-	// other has begun.
 	var wg sync.WaitGroup
 	for cs, pattern := range map[*mcp.ClientSession]string{a: "from a", b: "from b"} {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			u.callOn(cs, "wait_for_log", M{"project_id": "shop", "pattern": pattern, "timeout_seconds": 1})
+			u.callOn(cs, "set_log_trap", M{"project_id": "shop", "pattern": pattern})
 		}()
 	}
 	wg.Wait()
@@ -307,11 +306,8 @@ func TestUsageLogTwoClientsAtOnce(t *testing.T) {
 		if !ok {
 			t.Fatalf("no line for session %q: %+v", cs.ID(), got)
 		}
-		if r.Client != want[0] || !sameJSON(t, r.Args, M{"project_id": "shop", "pattern": want[1], "timeout_seconds": 1}) || r.Tool != "wait_for_log" {
+		if r.Client != want[0] || !sameJSON(t, r.Args, M{"project_id": "shop", "pattern": want[1]}) || r.Tool != "set_log_trap" {
 			t.Errorf("session %q: client %q args %s, want %q with pattern %q", cs.ID(), r.Client, r.Args, want[0], want[1])
-		}
-		if r.MS < 1000 {
-			t.Errorf("session %q: ms %d for a wait of 1s", cs.ID(), r.MS)
 		}
 	}
 }
@@ -333,7 +329,7 @@ func TestUsageLogRecordsRefusedCalls(t *testing.T) {
 	// Refused before anything was resolved.
 	refused("grep_logs", M{"min_level": "ERROR", "no_such_parameter": M{"deep": []int{1, 2}}}, "null", "null", "no_such_parameter")
 	refused("grep_logs", M{"pattern": "([unclosed", "regex": true}, "null", "null", "invalid regex")
-	refused("wait_for_log", M{"pattern": "*", "regex": true, "timeout_seconds": 1}, "null", "null", "invalid regex")
+	refused("set_log_trap", M{"pattern": "*", "regex": true}, "null", "null", "invalid regex")
 	refused("get_surrounding_logs", M{}, "null", "null", "around is required")
 	refused("list_runs", M{"project_id": "nowhere"}, "null", "null", "is not held")
 	refused("grep_logs", M{"project_id": "nowhere"}, "null", "null", "is not held")
@@ -364,54 +360,26 @@ func TestUsageLogProjectAndRunAsResolved(t *testing.T) {
 	u.did(a, client, "start_new_run", M{}, "shop", "r2")
 	u.did(a, client, "grep_logs", M{}, "shop", "r2")
 	u.did(a, client, "grep_logs", M{"run_id": "r1"}, "shop", "r1")
-	// The run is closed once its connection is: wait_for_log then
-	// targets the next run to start, and resolves to no run if none
-	// does.
+	// The run is closed once its connection is: a trap is then for the
+	// next run to start, and the call resolves to no run.
 	u.arrive(s, 2, ev("shop", "node-a", "INFO", "into r2"))
 	s.close()
 	await(t, "r2 to close", func() bool {
 		runs, _ := u.d.Store.ListRuns("shop")
 		return len(runs) == 1 && len(runs[0]) == 2 && runs[0][1].Closed
 	})
-	u.did(a, client, "wait_for_log", M{"pattern": "into r2", "timeout_seconds": 0}, "shop", "null")
-	u.did(a, client, "wait_for_log", M{"pattern": "into r2", "run_id": "r2", "timeout_seconds": 0}, "shop", "r2")
-	// A project created by wait_for_log has no run.
-	u.did(a, client, "wait_for_log", M{"project_id": "billing", "pattern": "x", "timeout_seconds": 0}, "billing", "null")
+	u.did(a, client, "set_log_trap", M{"pattern": "into r2"}, "shop", "null")
+	u.did(a, client, "set_log_trap", M{"pattern": "into r2", "run_id": "r2"}, "shop", "r2")
+	u.did(a, client, "check_log_traps", M{}, "shop", "null")
+	// A project created by set_log_trap has no run.
+	u.did(a, client, "set_log_trap", M{"project_id": "billing", "pattern": "x"}, "billing", "null")
+	u.did(a, client, "check_log_traps", M{"project_id": "billing"}, "billing", "null")
 	u.did(a, client, "list_runs", M{"project_id": "billing"}, "billing", "null")
 	u.did(a, client, "grep_logs", M{"project_id": "billing"}, "billing", "null")
 	// Two projects are held: with none named, none is resolved.
 	u.did(a, client, "grep_logs", M{}, "null", "null")
 	u.did(a, client, "list_runs", M{}, "null", "null")
 	u.did(a, client, "start_new_run", M{"project_id": "billing", "label": "first"}, "billing", "r1")
-}
-
-// §11: ms is the wall time of the call; for wait_for_log it includes
-// the wait, whether it times out or matches.
-func TestUsageLogMillisecondsCoverTheWait(t *testing.T) {
-	u := startUsage(t, nil)
-	a := connectAs(t, u.d.MCPURL(), "agent-a", "1.2.3")
-	const client = "agent-a 1.2.3"
-
-	text, r := u.did(a, client, "wait_for_log", M{"project_id": "shop", "pattern": "Server ready", "timeout_seconds": 1}, "shop", "null")
-	if !strings.HasPrefix(text, "timeout after 1s elapsed ") || r.MS < 1000 || r.MS > 10000 {
-		t.Errorf("a wait that timed out after 1s: ms %d, %q", r.MS, text)
-	}
-
-	const delay = 400 * time.Millisecond
-	s := u.dial()
-	go func() {
-		time.Sleep(delay)
-		s.send(ev("shop", "node-a", "INFO", "Server ready"))
-	}()
-	text, r = u.did(a, client, "wait_for_log", M{"project_id": "shop", "pattern": "Server ready", "timeout_seconds": 30}, "shop", "r1")
-	if !strings.HasPrefix(text, "matched run r1 elapsed ") || r.MS < delay.Milliseconds() || r.MS > 10000 {
-		t.Errorf("a wait that matched after %v: ms %d, %q", delay, r.MS, text)
-	}
-
-	// A call that does not wait takes no such time.
-	if _, r = u.did(a, client, "grep_logs", M{}, "shop", "r1"); r.MS > 300 {
-		t.Errorf("grep_logs: ms %d", r.MS)
-	}
 }
 
 // §11: when the file would exceed max_bytes it is renamed to <path>.1,
@@ -566,9 +534,9 @@ func TestUsageLogUnwritablePath(t *testing.T) {
 		}
 		u.callOn(a, "list_runs", M{"no_such_parameter": 1})
 	}
-	text, isErr := u.callOn(a, "wait_for_log", M{"pattern": "Server ready", "timeout_seconds": 1})
-	if isErr || !strings.HasPrefix(text, "matched run r1 ") {
-		t.Errorf("wait_for_log: %q", text)
+	text, isErr := u.callOn(a, "set_log_trap", M{"pattern": "Server ready"})
+	if isErr || !strings.HasPrefix(text, `t1 [pattern "Server ready"] caught in r1: #1 `) {
+		t.Errorf("set_log_trap: %q", text)
 	}
 	got := u.stderr.String()
 	if strings.Count(got, "\n") != 1 || !strings.HasPrefix(got, "logcreel: usage log: ") || !strings.Contains(got, "not-a-directory") {

@@ -11,7 +11,7 @@ matters, trace back what led to it, fix the code, and run again.
   node that came just before and after them.
 - **One instance per machine, every project.** LogCreel does not build or
   start anything. A project appears when its first log arrives, or when
-  `start_new_run` or `wait_for_log` names it.
+  `start_new_run` or `set_log_trap` names it.
 - **Runs.** Logs are grouped into runs, one per execution of the system
   under test. Stopping the whole cluster and starting it again begins a
   new run by itself.
@@ -70,8 +70,8 @@ storage:
   context_before: 30                  # entries kept before each error, same node
   context_after: 5                    # entries kept after each error, same node
 
-output:
-  wait_timeout_max_seconds: 300
+traps:
+  ttl: "1h"                           # a trap is removed this long after it was set
 
 usage_log:
   enabled: true                                  # default true until the first release, false after
@@ -202,18 +202,19 @@ tool for each step:
 | step | tool |
 |---|---|
 | see and separate runs | `list_runs`, `start_new_run` |
-| wait for the system to come up | `wait_for_log` |
+| know when the system has come up, or a step has happened | `set_log_trap`, then `check_log_traps` |
 | check it came up; find errors | `grep_logs` |
 | look around what was found | `get_surrounding_logs` |
 | open one entry | `get_log_detail` |
 
-There is no tool for reading a run through from one end to the other.
+There is no tool for reading a run through from one end to the other,
+and no tool that waits: every call returns at once.
 
 `project_id` may be omitted while only one project is held, and `run_id`
 defaults to the most recently started run. `start_new_run` and
-`wait_for_log` create a project that is not held yet, so a first start
-can be labelled and waited for; `wait_for_log` then waits for the
-project's first run. While the latest run has received nothing,
+`set_log_trap` create a project that is not held yet, so a first start
+can be labelled and trapped; the trap then takes the project's first
+run. While the latest run has received nothing,
 `start_new_run` returns that run instead of starting another, and a
 given label replaces its label. `nodes` and `service_name` filter every
 tool that returns entries. Every tool answers in plain text, and
@@ -256,8 +257,8 @@ run r2 project shop started 2026-11-19 12:00:01 open
 
 ### Line formats
 
-One line per entry, from `grep_logs`, `get_surrounding_logs` and
-`wait_for_log`:
+One line per entry, from `grep_logs` and `get_surrounding_logs`, and
+inside a trap line:
 
 ```
 #1042 12:00:01.234 ERROR node-a  Order 778 failed  [+3 lines]  ! java.lang.IllegalStateException: pool exhausted  <- java.net.ConnectException: Connection refused
@@ -337,10 +338,49 @@ first line of the answer names them. An entry that is no longer held answers
 r1  2026-11-19 11:58:46  closed  auto  812 entries  last #1050  node-a,node-b  "label"
 ```
 
-`wait_for_log` takes `pattern` (required), `regex` and `min_level` as
-`grep_logs` does, and `timeout_seconds`; it answers
-`matched run r2 elapsed 153ms` followed by the entry line, or
-`timeout after 30s elapsed 30001ms`.
+### Traps
+
+No tool waits for a log line. To know when a node has come up or a step
+of a test has happened, set a trap and look at it later:
+
+```
+set_log_trap {"nodes": ["login"], "min_level": "INFO", "pattern": "incoming servers:"}
+
+t1 [nodes login, min_level INFO, pattern "incoming servers:"] waiting on r3 since 17:45:05
+```
+
+`set_log_trap` takes `pattern` (required), `regex` and `min_level` as
+`grep_logs` does, with `nodes`, `service_name` and `run_id`. It returns
+at once. Without `run_id` the trap is on the latest run; if that run is
+closed, or the project has no run yet, it is for the next run to start,
+so that it does not catch the previous execution:
+
+```
+t2 [pattern "Started OrderService"] waiting for the next run since 17:45:05
+```
+
+The trap catches the first entry that matches — among those the run
+already holds, then as entries are received — and keeps that entry's
+line, so what was caught stays visible after the entry itself has
+flowed out. `check_log_traps` shows every trap of the project, whichever
+agent set it:
+
+```
+check_log_traps {}
+
+project shop
+t1 [nodes login, min_level INFO, pattern "incoming servers:"] caught in r3: #441 17:46:35.807 INFO login  incoming servers:List(…)  (+2 more)
+t2 [pattern "Started OrderService"] waiting for the next run since 17:45:05
+```
+
+`(+N more)` counts the entries of that run that matched after the
+caught one. The conditions are written in the order `run`, `nodes`,
+`service_name`, `min_level`, `pattern` (`regex "…"` with `regex`), the
+level by its name and the nodes sorted; setting a trap with the same
+conditions on the same run returns the trap already held. A project
+with no traps answers `no traps` after its `project` line. A trap is
+removed `traps.ttl` after it was set, caught or not; there is no tool to
+remove one. A project that holds a trap is not released.
 
 ## Install the skill
 
@@ -418,7 +458,7 @@ appended when a call returns:
 | `project`, `run` | the project and run the call resolved to, `null` if it resolved to none |
 | `error` | whether the result was an `error:` line |
 | `out_bytes`, `out_lines` | the size of the text returned; the text itself is not recorded |
-| `ms` | wall time of the call; for `wait_for_log`, including the wait |
+| `ms` | wall time of the call |
 
 When the file would exceed `usage_log.max_bytes` it is renamed to
 `<path>.1`, replacing any earlier one, and a new file is started. A

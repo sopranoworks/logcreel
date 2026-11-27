@@ -1,7 +1,6 @@
 package store
 
 import (
-	"context"
 	"fmt"
 	"reflect"
 	"strings"
@@ -350,39 +349,6 @@ func TestMapperLookup(t *testing.T) {
 	}
 }
 
-// §10: a blocked Wait holds no lock: receipt and queries proceed, and
-// cancellation ends it.
-func TestWaitHoldsNoLock(t *testing.T) {
-	s, _ := newTest(nil)
-	conn := s.OpenConn("test")
-	conn.Receive([]byte(line("p", "n", "INFO", "first")))
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() {
-		_, _, err := s.Wait(ctx, Sel{Project: "p"}, func(*Entry) bool { return false }, time.Minute)
-		done <- err
-	}()
-	time.Sleep(50 * time.Millisecond)
-	for i := 0; i < 1000; i++ {
-		conn.Receive([]byte(line("p", "n", "INFO", "more")))
-		if _, err := s.StartNewRun("p", ""); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if got := logs(t, s, "p"); got != "" { // the latest run is empty
-		t.Errorf("logs = %q", got)
-	}
-	cancel()
-	select {
-	case err := <-done:
-		if err != context.Canceled {
-			t.Errorf("err = %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Wait did not end on cancellation")
-	}
-}
-
 // §10: receipt on many connections with queries, sweeps and the global
 // limit all at once; the byte accounting stays exact.
 func TestConcurrentReceiptAndQueries(t *testing.T) {
@@ -435,9 +401,8 @@ func TestConcurrentReceiptAndQueries(t *testing.T) {
 					}
 				}
 				s.Grep(Sel{Project: project}, Query{Count: 10, Match: func(e *Entry) bool { return strings.Contains(e.Text(), "message 1") }})
-				ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
-				s.Wait(ctx, Sel{Project: project}, func(e *Entry) bool { return false }, time.Millisecond)
-				cancel()
+				s.SetTrap(Sel{Project: project}, TrapSpec{Pattern: "message 1", Match: func(e *Entry) bool { return strings.Contains(e.Text(), "message 1") }})
+				s.Traps(project, nil)
 				if g == 0 {
 					s.StartNewRun(project, "")
 				}

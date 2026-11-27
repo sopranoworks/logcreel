@@ -13,7 +13,7 @@ import (
 // result of initialize, are the text of §12.1 exactly.
 func TestServerInstructions(t *testing.T) {
 	e := start(t, nil)
-	const want = "LogCreel has already collected the logs of the JVM servers that send to it — every node, as they run. Nothing has to be added to a server to get its logs, and the console output of several servers is interleaved, while here each line carries its node. Each start of the system is a run (`list_runs`). After starting the servers, check they came up with `grep_logs` (`output: count` gives a count per node) or wait with `wait_for_log`. When a test or a request fails, look for what happened on the server side: `grep_logs` with `min_level: ERROR` (each line shows the exception and its root cause), then `get_surrounding_logs` around the `#id` you found, then `get_log_detail` for the whole entry and its stack trace."
+	const want = "LogCreel has already collected the logs of the JVM servers that send to it — every node, as they run. Nothing has to be added to a server to get its logs, and the console output of several servers is interleaved, while here each line carries its node. Each start of the system is a run (`list_runs`). To know when the servers have come up, set a trap for each startup line with `set_log_trap` (before or right after starting them), go on with your work, and look with `check_log_traps`; nothing here waits. `grep_logs` with `output: count` gives a count per node. When a test or a request fails, look for what happened on the server side: `grep_logs` with `min_level: ERROR` (each line shows the exception and its root cause), then `get_surrounding_logs` around the `#id` you found, then `get_log_detail` for the whole entry and its stack trace."
 	for name, cs := range map[string]*mcp.ClientSession{"a": e.a, "b": e.b} {
 		res := cs.InitializeResult()
 		if res == nil {
@@ -37,7 +37,8 @@ func TestToolDescriptions(t *testing.T) {
 	want := map[string]string{
 		"list_runs":            "The runs of each project: one per start of the system, with its nodes. Use it to see which run is current, or to name an older one.",
 		"start_new_run":        "Logs received from now on go into a new run. Call it before starting the system again, or after stopping it.",
-		"wait_for_log":         "Wait until a log line appears in the current run — after starting the servers, to know a node is up or a step has happened. Matches like `grep_logs`.",
+		"set_log_trap":         "Set a trap for a log line that has not appeared yet — a node's startup message, a step of a test — and go on with your work. It returns at once. The trap catches the first line that matches (as in `grep_logs`) in the current run, or in the next run if the system is stopped. Look later with `check_log_traps`.",
+		"check_log_traps":      "The traps set for a project and what each has caught: the first matching line, or still waiting. Returns at once; call it whenever you want to know.",
 		"grep_logs":            "grep over the servers' logs of a run, every node. To check the system came up: `min_level: INFO`, a `pattern` from the startup message, `output: count` (a count per node). To find what went wrong when a test or request failed: `min_level: ERROR`; each line shows the exception and its root cause. `pattern` matches everything shown of an entry, stack trace and fields included.",
 		"get_surrounding_logs": "What happened just before and after an entry you found: `around` its `#id`, optionally on its node only (`nodes`).",
 		"get_log_detail":       "One entry in full: the whole message, the stack trace as logged, and every field.",
@@ -66,18 +67,18 @@ func TestParameterDescriptions(t *testing.T) {
 		t.Fatal(err)
 	}
 	defaults := map[string]string{
-		"grep_logs.regex":              "default false",
-		"grep_logs.output":             "lines (default)",
-		"grep_logs.count":              "default 50",
-		"get_surrounding_logs.before":  "default 30",
-		"get_surrounding_logs.after":   "default 5",
-		"wait_for_log.regex":           "default false",
-		"wait_for_log.timeout_seconds": "default 30",
-		"grep_logs.run_id":             "omitted, the most recently started run",
-		"wait_for_log.run_id":          "omitted, the latest run, or the next run to start",
-		"grep_logs.project_id":         "omitted, the only project held",
-		"list_runs.project_id":         "omitted, every project",
-		"grep_logs.nodes":              "omitted, all nodes",
+		"grep_logs.regex":             "default false",
+		"grep_logs.output":            "lines (default)",
+		"grep_logs.count":             "default 50",
+		"get_surrounding_logs.before": "default 30",
+		"get_surrounding_logs.after":  "default 5",
+		"set_log_trap.regex":          "default false",
+		"grep_logs.run_id":            "omitted, the most recently started run",
+		"set_log_trap.run_id":         "omitted, the latest run, or the next run to start",
+		"grep_logs.project_id":        "omitted, the only project held",
+		"list_runs.project_id":        "omitted, every project",
+		"check_log_traps.project_id":  "omitted, the only project held",
+		"grep_logs.nodes":             "omitted, all nodes",
 	}
 	said := map[string]bool{}
 	for _, tool := range res.Tools {

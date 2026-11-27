@@ -1,7 +1,6 @@
 package store
 
 import (
-	"context"
 	"fmt"
 	"sort"
 	"strings"
@@ -162,7 +161,7 @@ func (s *Store) ListRuns(name string) ([][]RunInfo, error) {
 }
 
 // ProjectRuns is one project and its runs in start order. A project
-// created by start_new_run or wait_for_log may have no run yet.
+// created by start_new_run or set_log_trap may have no run yet.
 type ProjectRuns struct {
 	Project string
 	Runs    []RunInfo
@@ -198,7 +197,7 @@ func (s *Store) RunsByProject(name string) ([]ProjectRuns, error) {
 }
 
 // named returns the project for a tool that creates the project it
-// names (start_new_run, wait_for_log): a project not yet held is created.
+// names (start_new_run, set_log_trap): a project not yet held is created.
 // With an empty name §5.3 applies as for every tool.
 func (s *Store) named(name string) (*Project, error) {
 	if name == "" {
@@ -483,94 +482,4 @@ func (s *Store) Surrounding(sel Sel, around int64, before, after int) (Found, er
 		to = uint64(around)
 	}
 	return Found{Run: run, Entries: match[lo:hi], Flowed: flowedOut(es, from, to)}, nil
-}
-
-// Wait serves wait_for_log. A named project not yet held is created.
-// With an empty run_id the target is the latest run unless it is closed
-// or the project has no run yet, in which case it is the next run of any
-// kind to start. Entries already in the target are searched first, then
-// new arrivals in log_id order. No lock is held while waiting.
-func (s *Store) Wait(ctx context.Context, sel Sel, match func(*Entry) bool, timeout time.Duration) (RunInfo, *Entry, error) {
-	p, err := s.named(sel.Project)
-	if err != nil {
-		return RunInfo{}, nil, err
-	}
-	sel.saw(p.name, "")
-	var target *Run
-	after := -1 // with no target yet: wait for a run started after this one
-	p.mu.RLock()
-	if sel.Run != "" {
-		target, err = p.pick(sel.Run)
-	} else if n := len(p.runs); n > 0 {
-		if latest := p.runs[n-1]; latest.closed() {
-			after = latest.order
-		} else {
-			target = latest
-		}
-	}
-	p.mu.RUnlock()
-	if err != nil {
-		return RunInfo{}, nil, err
-	}
-
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	f := sel.filter()
-	var cursor uint64
-	for {
-		p.mu.RLock()
-		if p.released {
-			// The project was released while waiting: go on with the
-			// project of that name, whose runs all start from now.
-			p.mu.RUnlock()
-			if p, err = s.named(p.name); err != nil {
-				return RunInfo{}, nil, err
-			}
-			target, after, cursor = nil, -1, 0
-			sel.saw(p.name, "")
-			continue
-		}
-		if target == nil {
-			for _, r := range p.runs {
-				if r.order > after {
-					target = r
-					break
-				}
-			}
-		}
-		var fresh []*Entry
-		var info RunInfo
-		if target != nil {
-			g := target.general.view()
-			if cursor == 0 {
-				// Entries already in the run: all held ones (§4.3).
-				g = target.heldEntries()
-			}
-			i := sort.Search(len(g), func(i int) bool { return g[i].id > cursor })
-			fresh = append(fresh, g[i:]...)
-			info = target.info()
-			sel.saw(p.name, target.id)
-		}
-		ch := p.notify
-		p.waiters.Add(1)
-		p.mu.RUnlock()
-
-		for _, e := range fresh {
-			cursor = e.id
-			if f(e) && match(e) {
-				p.waiters.Add(-1)
-				return info, e, nil
-			}
-		}
-		select {
-		case <-ch:
-			p.waiters.Add(-1)
-		case <-timer.C:
-			p.waiters.Add(-1)
-			return info, nil, nil
-		case <-ctx.Done():
-			p.waiters.Add(-1)
-			return info, nil, ctx.Err()
-		}
-	}
 }
