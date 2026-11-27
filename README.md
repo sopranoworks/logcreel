@@ -70,9 +70,6 @@ storage:
   context_before: 30                  # entries kept before each error, same node
   context_after: 5                    # entries kept after each error, same node
 
-traps:
-  ttl: "1h"                           # a trap is removed this long after it was set
-
 usage_log:
   enabled: true                                  # default true until the first release, false after
   path: "~/.local/state/logcreel/usage.jsonl"
@@ -362,8 +359,9 @@ t2 [pattern "Started OrderService"] waiting for the next run since 17:45:05
 The trap catches the first entry that matches — among those the run
 already holds, then as entries are received — and keeps that entry's
 line, so what was caught stays visible after the entry itself has
-flowed out. `check_log_traps` shows every trap of the project, whichever
-agent set it:
+flowed out. `check_log_traps` shows the traps of the most recently
+started run and those waiting for the next run, whichever agent set
+them:
 
 ```
 check_log_traps {}
@@ -377,10 +375,26 @@ t2 [pattern "Started OrderService"] waiting for the next run since 17:45:05
 caught one. The conditions are written in the order `run`, `nodes`,
 `service_name`, `min_level`, `pattern` (`regex "…"` with `regex`), the
 level by its name and the nodes sorted; setting a trap with the same
-conditions on the same run returns the trap already held. A project
-with no traps answers `no traps` after its `project` line. A trap is
-removed `traps.ttl` after it was set, caught or not; there is no tool to
-remove one. A project that holds a trap is not released.
+conditions on the same run returns the trap already held. With no trap
+to show, the answer is `no traps` after the `project` line.
+
+A trap belongs to its run. A trap waiting for the next run takes the
+next run that starts, by itself or from `start_new_run`. A trap that has
+a run catches only that run's entries and is never moved to another: a
+new run starts with no trap of its own except those that were waiting
+for it, so to trap the same line in the next run the trap is set again.
+An earlier run's traps, with what they caught, are shown with `run_id`;
+a run that is not held is an error:
+
+```
+check_log_traps {"run_id": "r2"}
+```
+
+A trap and what it caught are kept as long as its run is held, that is,
+until the project is released. There is no time limit and no tool to
+remove a trap. Traps do not keep a project held: a project that has held
+no entries for `empty_project_release` is released, its runs and traps
+with it.
 
 ## Install the skill
 

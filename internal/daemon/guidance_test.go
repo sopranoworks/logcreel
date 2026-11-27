@@ -38,7 +38,7 @@ func TestToolDescriptions(t *testing.T) {
 		"list_runs":            "The runs of each project: one per start of the system, with its nodes. Use it to see which run is current, or to name an older one.",
 		"start_new_run":        "Logs received from now on go into a new run. Call it before starting the system again, or after stopping it.",
 		"set_log_trap":         "Set a trap for a log line that has not appeared yet — a node's startup message, a step of a test — and go on with your work. It returns at once. The trap catches the first line that matches (as in `grep_logs`) in the current run, or in the next run if the system is stopped. Look later with `check_log_traps`.",
-		"check_log_traps":      "The traps set for a project and what each has caught: the first matching line, or still waiting. Returns at once; call it whenever you want to know.",
+		"check_log_traps":      "The traps of the current run, and those waiting for the next run, with what each has caught: the first matching line, or still waiting. `run_id` shows an earlier run's traps. Returns at once; call it whenever you want to know.",
 		"grep_logs":            "grep over the servers' logs of a run, every node. To check the system came up: `min_level: INFO`, a `pattern` from the startup message, `output: count` (a count per node). To find what went wrong when a test or request failed: `min_level: ERROR`; each line shows the exception and its root cause. `pattern` matches everything shown of an entry, stack trace and fields included.",
 		"get_surrounding_logs": "What happened just before and after an entry you found: `around` its `#id`, optionally on its node only (`nodes`).",
 		"get_log_detail":       "One entry in full: the whole message, the stack trace as logged, and every field.",
@@ -78,6 +78,7 @@ func TestParameterDescriptions(t *testing.T) {
 		"grep_logs.project_id":        "omitted, the only project held",
 		"list_runs.project_id":        "omitted, every project",
 		"check_log_traps.project_id":  "omitted, the only project held",
+		"check_log_traps.run_id":      "omitted, the most recently started run and the traps waiting for the next run",
 		"grep_logs.nodes":             "omitted, all nodes",
 	}
 	said := map[string]bool{}

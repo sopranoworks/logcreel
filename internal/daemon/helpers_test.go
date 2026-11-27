@@ -353,11 +353,24 @@ func trapID(line string) string {
 	return id
 }
 
-// trapLine reads check_log_traps for one project and returns the line of
-// the trap with the given id, or "" if the project has no such trap.
+// trapLine reads check_log_traps for one project, without run_id, and
+// returns the line of the trap with the given id, or "" if it is not
+// among the traps of the project's latest run and those waiting for the
+// next run.
 func (e *env) trapLine(project, id string) string {
 	e.t.Helper()
-	for _, l := range lines(e.call("check_log_traps", M{"project_id": project})) {
+	return trapWithID(e.call("check_log_traps", M{"project_id": project}), id)
+}
+
+// trapLineOn reads check_log_traps for one run and returns the line of
+// the trap with the given id, or "" if the run has no such trap.
+func (e *env) trapLineOn(project, run, id string) string {
+	e.t.Helper()
+	return trapWithID(e.call("check_log_traps", M{"project_id": project, "run_id": run}), id)
+}
+
+func trapWithID(out, id string) string {
+	for _, l := range lines(out) {
 		if strings.HasPrefix(l, id+" [") {
 			return l
 		}

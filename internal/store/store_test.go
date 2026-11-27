@@ -402,7 +402,7 @@ func TestConcurrentReceiptAndQueries(t *testing.T) {
 				}
 				s.Grep(Sel{Project: project}, Query{Count: 10, Match: func(e *Entry) bool { return strings.Contains(e.Text(), "message 1") }})
 				s.SetTrap(Sel{Project: project}, TrapSpec{Pattern: "message 1", Match: func(e *Entry) bool { return strings.Contains(e.Text(), "message 1") }})
-				s.Traps(project, nil)
+				s.Traps(project, "", nil)
 				if g == 0 {
 					s.StartNewRun(project, "")
 				}

@@ -367,11 +367,12 @@ func (s *server) setLogTrap(_ context.Context, raw json.RawMessage, seen *store.
 func (s *server) checkLogTraps(_ context.Context, raw json.RawMessage, seen *store.Resolved) (string, error) {
 	var a struct {
 		ProjectID string `json:"project_id"`
+		RunID     string `json:"run_id"`
 	}
 	if err := decode(raw, &a); err != nil {
 		return "", err
 	}
-	project, traps, err := s.st.Traps(a.ProjectID, seen)
+	project, traps, err := s.st.Traps(a.ProjectID, a.RunID, seen)
 	if err != nil {
 		return "", err
 	}
@@ -423,7 +424,7 @@ const (
 	descListRuns           = "The runs of each project: one per start of the system, with its nodes. Use it to see which run is current, or to name an older one."
 	descStartNewRun        = "Logs received from now on go into a new run. Call it before starting the system again, or after stopping it."
 	descSetLogTrap         = "Set a trap for a log line that has not appeared yet — a node's startup message, a step of a test — and go on with your work. It returns at once. The trap catches the first line that matches (as in `grep_logs`) in the current run, or in the next run if the system is stopped. Look later with `check_log_traps`."
-	descCheckLogTraps      = "The traps set for a project and what each has caught: the first matching line, or still waiting. Returns at once; call it whenever you want to know."
+	descCheckLogTraps      = "The traps of the current run, and those waiting for the next run, with what each has caught: the first matching line, or still waiting. `run_id` shows an earlier run's traps. Returns at once; call it whenever you want to know."
 	descGrepLogs           = "grep over the servers' logs of a run, every node. To check the system came up: `min_level: INFO`, a `pattern` from the startup message, `output: count` (a count per node). To find what went wrong when a test or request failed: `min_level: ERROR`; each line shows the exception and its root cause. `pattern` matches everything shown of an entry, stack trace and fields included."
 	descGetSurroundingLogs = "What happened just before and after an entry you found: `around` its `#id`, optionally on its node only (`nodes`)."
 	descGetLogDetail       = "One entry in full: the whole message, the stack trace as logged, and every field."
@@ -513,6 +514,7 @@ func (s *server) tools() []tool {
 			desc: descCheckLogTraps,
 			schema: obj(nil, map[string]any{
 				"project_id": project,
+				"run_id":     prop("string", "The run (r1, r2, … or ext:<value>) whose traps are shown; omitted, the most recently started run and the traps waiting for the next run."),
 			}),
 			run: s.checkLogTraps,
 		},

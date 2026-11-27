@@ -25,7 +25,8 @@ server to get them. The LogCreel MCP server (usually
 - Before starting them, or right after, `set_log_trap` with a `pattern`
   from the startup line of each node you need, then go on with your
   work: nothing waits. `check_log_traps` shows which traps have caught
-  their line.
+  their line. A trap belongs to one run: set it again before each
+  start.
 - Check all of them at once: `grep_logs` with `min_level: INFO`, the
   `pattern`, `output: count` — the answer has a count per node.
 

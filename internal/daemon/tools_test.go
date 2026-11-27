@@ -115,7 +115,7 @@ func TestToolListing(t *testing.T) {
 		"get_log_detail":       "log_id project_id run_id",
 		"get_surrounding_logs": "after around before nodes project_id run_id service_name",
 		"set_log_trap":         "min_level nodes pattern project_id regex run_id service_name",
-		"check_log_traps":      "project_id",
+		"check_log_traps":      "project_id run_id",
 	}
 	if len(res.Tools) != len(want) {
 		t.Errorf("%d tools, want %d", len(res.Tools), len(want))

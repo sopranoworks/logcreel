@@ -138,9 +138,11 @@ func TestTrapCountsLaterMatches(t *testing.T) {
 	e.call("start_new_run", nil)
 	s.send(ev("shop", "node-a", "INFO", "step 5 done"))
 	e.awaitLast("shop", "r2", 1)
-	e.contains(e.trapLine("shop", "t1"), "  step 1 done  (+3 more)")
-	e.lacks(e.trapLine("shop", "t2"), "more)")
-	e.lacks(e.trapLine("shop", "t3"), "more)")
+	e.contains(e.trapLineOn("shop", "r1", "t1"), "  step 1 done  (+3 more)")
+	e.contains(e.trapLineOn("shop", "r1", "t2"), "  step 2 done")
+	e.lacks(e.trapLineOn("shop", "r1", "t2"), "more)")
+	e.contains(e.trapLineOn("shop", "r1", "t3"), "  step 4 done")
+	e.lacks(e.trapLineOn("shop", "r1", "t3"), "more)")
 }
 
 // §8.6: with no run yet, and with the latest run closed, a trap waits
@@ -174,7 +176,7 @@ func TestTrapWaitsForTheNextRun(t *testing.T) {
 	e.awaitLast("shop", "r2", 2)
 	wantLine(t, e.trapLine("shop", "t2"), `t2 \[pattern "Server ready"\] caught in r2: #2 `+reClock+` INFO node-a  Server ready`)
 	// The first trap stays with its run: r2's match is not its own.
-	wantLine(t, e.trapLine("shop", "t1"), `t1 \[pattern "Server ready"\] caught in r1: #1 `+reClock+` INFO node-a  Server ready`)
+	wantLine(t, e.trapLineOn("shop", "r1", "t1"), `t1 \[pattern "Server ready"\] caught in r1: #1 `+reClock+` INFO node-a  Server ready`)
 }
 
 // §8.6: with run_id the trap is on that run, whatever the latest run
@@ -196,9 +198,11 @@ func TestTrapOnNamedRun(t *testing.T) {
 
 	s.send(ev("shop", "node-a", "INFO", "Server ready"))
 	e.awaitLast("shop", "r2", 2)
-	e.contains(e.trapLine("shop", "t2"), `t2 [run r2, pattern "Server ready"] caught in r2: #2 `)
-	e.lacks(e.trapLine("shop", "t1"), "more)")
-	e.lacks(e.trapLine("shop", "t3"), "more)")
+	e.contains(e.trapLineOn("shop", "r2", "t2"), `t2 [run r2, pattern "Server ready"] caught in r2: #2 `)
+	e.contains(e.trapLineOn("shop", "r1", "t1"), "] caught in r1: #1 ")
+	e.lacks(e.trapLineOn("shop", "r1", "t1"), "more)")
+	e.contains(e.trapLineOn("shop", "ext:par1", "t3"), "] caught in ext:par1: #1 ")
+	e.lacks(e.trapLineOn("shop", "ext:par1", "t3"), "more)")
 
 	if got := e.fail("set_log_trap", M{"run_id": "r9", "pattern": "Server ready"}); got != `error: run "r9" is not held in project "shop"` {
 		t.Errorf("a run not held: %q", got)
@@ -206,8 +210,10 @@ func TestTrapOnNamedRun(t *testing.T) {
 	if got := e.fail("set_log_trap", M{"run_id": "par1", "pattern": "Server ready"}); got != `error: run "par1" is not held in project "shop"` {
 		t.Errorf("a run not held: %q", got)
 	}
-	if got := lines(e.call("check_log_traps", nil)); len(got) != 4 {
-		t.Errorf("a refused call set a trap: %q", got)
+	for _, run := range []string{"r1", "r2", "ext:par1"} {
+		if got := lines(e.call("check_log_traps", M{"run_id": run})); len(got) != 2 {
+			t.Errorf("a refused call set a trap on %s: %q", run, got)
+		}
 	}
 }
 
@@ -276,72 +282,46 @@ func TestSameConditionsReturnTheSameTrap(t *testing.T) {
 	}
 }
 
-// §8.6: a trap is removed traps.ttl after it was set, caught or not, and
-// its id is not used again.
-func TestTrapRemovedAfterTTL(t *testing.T) {
-	const ttl = 1500 * time.Millisecond
-	e := start(t, func(c *config.Config) { c.Traps.TTL = config.Duration(ttl) })
-	s := e.dial()
-	s.send(ev("shop", "node-a", "INFO", "Server ready"))
-	e.awaitLast("shop", "r1", 1)
-
-	begin := time.Now()
-	e.contains(e.trap(M{"pattern": "Server ready"}), `t1 [pattern "Server ready"] caught in r1: #1 `)
-	e.contains(e.trap(M{"pattern": "never logged"}), `t2 [pattern "never logged"] waiting on r1 since `)
-	if time.Since(begin) < ttl/2 {
-		if got := lines(e.call("check_log_traps", nil)); len(got) != 3 {
-			t.Errorf("before the ttl: %q", got)
-		}
-	}
-
-	time.Sleep(time.Until(begin.Add(ttl + 300*time.Millisecond)))
-	if got := e.call("check_log_traps", nil); got != "project shop\nno traps" {
-		t.Errorf("after the ttl:\n%s", got)
-	}
-	// The entry is still held; only the traps went.
-	e.wantIDs(e.call("grep_logs", M{"pattern": "Server ready"}), "1")
-	// Set again they are new traps, with ids not used before.
-	e.contains(e.trap(M{"pattern": "Server ready"}), `t3 [pattern "Server ready"] caught in r1: #1 `)
-	e.contains(e.trap(M{"pattern": "never logged"}), `t4 [pattern "never logged"] waiting on r1 since `)
-}
-
-// §4.1, §8.6: set_log_trap creates a project not yet held, and a
-// project holding only a trap is not released after
-// empty_project_release, while one holding nothing is.
-func TestProjectHoldingOnlyATrapIsNotReleased(t *testing.T) {
+// §4.1, §8.6: set_log_trap creates a project not yet held, and traps do
+// not keep a project held: a project holding only a trap is released
+// after empty_project_release, its trap with it.
+func TestProjectHoldingOnlyATrapIsReleased(t *testing.T) {
 	const release = 400 * time.Millisecond
 	e := start(t, func(c *config.Config) { c.Storage.EmptyProjectRelease = config.Duration(release) })
 	if got := e.call("list_runs", nil); got != "no projects are held" {
 		t.Fatalf("list_runs = %q", got)
 	}
 
+	begin := time.Now()
 	out := e.trap(M{"project_id": "trapped", "pattern": "Server ready"})
 	wantLine(t, out, `t1 \[pattern "Server ready"\] waiting for the next run since `+reSince)
-	if got := e.call("list_runs", M{"project_id": "trapped"}); got != "project trapped" {
-		t.Errorf("list_runs of the project the trap created: %q", got)
+	if time.Since(begin) < release/2 {
+		if got := e.call("list_runs", M{"project_id": "trapped"}); got != "project trapped" {
+			t.Errorf("list_runs of the project the trap created: %q", got)
+		}
+		if got := e.call("check_log_traps", M{"project_id": "trapped"}); got != "project trapped\n"+out {
+			t.Errorf("check_log_traps:\n%s\nwant:\n%s", got, "project trapped\n"+out)
+		}
 	}
-	// A project holding nothing, for comparison.
-	e.contains(e.call("start_new_run", M{"project_id": "bare"}), "run r1 project bare ")
-	e.contains(e.call("list_runs", nil), "project bare\n", "project trapped")
 
-	await(t, "release of the project holding nothing", func() bool {
+	await(t, "release of the project holding only a trap", func() bool {
 		out, _ := e.callOn(e.a, "list_runs", nil)
-		return !strings.Contains(out, "project bare")
+		return out == "no projects are held"
 	})
-	// Well past empty_project_release and several sweeps later the
-	// project with the trap is held, and its trap with it.
-	time.Sleep(release + 2500*time.Millisecond)
-	if got := e.call("list_runs", nil); got != "project trapped" {
-		t.Errorf("list_runs = %q, want the project holding only a trap", got)
+	if got := e.fail("check_log_traps", M{"project_id": "trapped"}); got != `error: project "trapped" is not held; no projects are held` {
+		t.Errorf("check_log_traps of the released project: %q", got)
 	}
-	if got := e.call("check_log_traps", nil); got != "project trapped\n"+out {
-		t.Errorf("check_log_traps:\n%s\nwant:\n%s", got, "project trapped\n"+out)
-	}
-	// And the trap still works.
+	// The trap went with the project: a log that would have matched
+	// starts the project anew, with no trap.
 	s := e.dial()
 	s.send(ev("trapped", "node-a", "INFO", "Server ready"))
 	e.awaitLast("trapped", "r1", 1)
-	e.contains(e.trapLine("trapped", "t1"), "] caught in r1: #1 ")
+	if got := e.call("check_log_traps", nil); got != "project trapped\nno traps" {
+		t.Errorf("check_log_traps after the project came back:\n%s", got)
+	}
+	if got := e.call("check_log_traps", M{"run_id": "r1"}); got != "project trapped\nno traps" {
+		t.Errorf("check_log_traps of r1 after the project came back:\n%s", got)
+	}
 }
 
 // §8.6: traps belong to the project, not to the session that set them:
@@ -397,7 +377,10 @@ func TestCheckLogTrapsWithNone(t *testing.T) {
 	if got := e.fail("check_log_traps", M{"project_id": "other"}); got != `error: project "other" is not held; projects held: shop` {
 		t.Errorf("a project not held: %q", got)
 	}
-	e.fail("check_log_traps", M{"run_id": "r1"}) // not a parameter of this tool
+	if got := e.call("check_log_traps", M{"run_id": "r1"}); got != "project shop\nno traps" {
+		t.Errorf("check_log_traps with run_id: %q", got)
+	}
+	e.fail("check_log_traps", M{"nodes": []string{"node-a"}}) // not a parameter of this tool
 }
 
 // §1, §8.6, §8.7, §10: no call of either tool waits for logs: each
@@ -444,4 +427,194 @@ func TestTrapToolsReturnAtOnce(t *testing.T) {
 	if d := time.Since(begin); d > time.Second {
 		t.Errorf("the refused calls took %v", d)
 	}
+}
+
+// §8.6, §8.7: after a new run has started automatically, check_log_traps
+// without run_id no longer lists the previous run's traps, and lists
+// those that were waiting for the next run, on the new run.
+func TestCheckLogTrapsAfterAnAutomaticRun(t *testing.T) {
+	e := start(t, nil)
+	s := e.dial()
+	s.send(ev("shop", "node-a", "INFO", "Server ready"))
+	e.awaitLast("shop", "r1", 1)
+	caught := e.trap(M{"pattern": "Server ready"})
+	wantLine(t, caught, `t1 \[pattern "Server ready"\] caught in r1: #1 `+reClock+` INFO node-a  Server ready`)
+	waiting := e.trap(M{"pattern": "never logged"})
+	wantLine(t, waiting, `t2 \[pattern "never logged"\] waiting on r1 since `+reSince)
+	s.close()
+	e.awaitState("shop", "r1", "closed")
+	next := e.trap(M{"pattern": "Listening"})
+	wantLine(t, next, `t3 \[pattern "Listening"\] waiting for the next run since `+reSince)
+	// r1 is still the latest run: its traps and the waiting one.
+	if got, want := e.call("check_log_traps", nil), "project shop\n"+caught+"\n"+waiting+"\n"+next; got != want {
+		t.Errorf("check_log_traps before the new run:\n%s\nwant:\n%s", got, want)
+	}
+
+	// The system starts again: r2, by itself.
+	s2 := e.dial()
+	s2.send(ev("shop", "node-a", "INFO", "booting"))
+	e.awaitLast("shop", "r2", 1)
+	if r := e.runs("shop"); r["r2"][colBoundary] != "auto" {
+		t.Fatalf("runs = %v, want r2 started automatically", r)
+	}
+	got := lines(e.call("check_log_traps", nil))
+	if len(got) != 2 || got[0] != "project shop" {
+		t.Fatalf("check_log_traps after the new run, want the project and t3 only: %q", got)
+	}
+	wantLine(t, got[1], `t3 \[pattern "Listening"\] waiting on r2 since `+reSince)
+	// The previous run's traps are its own, unchanged.
+	if got, want := e.call("check_log_traps", M{"run_id": "r1"}), "project shop\n"+caught+"\n"+waiting; got != want {
+		t.Errorf("check_log_traps of r1:\n%s\nwant:\n%s", got, want)
+	}
+	if got, want := e.call("check_log_traps", M{"run_id": "r2"}), strings.Join(got, "\n"); got != want {
+		t.Errorf("check_log_traps of r2:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// §8.6, §8.7: the same after start_new_run: without run_id the previous
+// run's traps are no longer listed, and those that were waiting for the
+// next run are, on the new run.
+func TestCheckLogTrapsAfterStartNewRun(t *testing.T) {
+	e := start(t, nil)
+	s := e.dial()
+	s.send(ev("shop", "node-a", "INFO", "Server ready"))
+	e.awaitLast("shop", "r1", 1)
+	caught := e.trap(M{"pattern": "Server ready"})
+	e.contains(caught, `t1 [pattern "Server ready"] caught in r1: #1 `)
+	waiting := e.trap(M{"pattern": "never logged"})
+	e.contains(waiting, `t2 [pattern "never logged"] waiting on r1 since `)
+	s.close()
+	e.awaitState("shop", "r1", "closed")
+	next := e.trap(M{"pattern": "Listening"})
+	e.contains(next, `t3 [pattern "Listening"] waiting for the next run since `)
+
+	e.contains(e.call("start_new_run", nil), "run r2 project shop ")
+	if r := e.runs("shop"); r["r2"][colBoundary] != "manual" {
+		t.Fatalf("runs = %v, want r2 started by start_new_run", r)
+	}
+	got := lines(e.call("check_log_traps", nil))
+	if len(got) != 2 || got[0] != "project shop" {
+		t.Fatalf("check_log_traps after start_new_run, want the project and t3 only: %q", got)
+	}
+	wantLine(t, got[1], `t3 \[pattern "Listening"\] waiting on r2 since `+reSince)
+	if got, want := e.call("check_log_traps", M{"run_id": "r1"}), "project shop\n"+caught+"\n"+waiting; got != want {
+		t.Errorf("check_log_traps of r1:\n%s\nwant:\n%s", got, want)
+	}
+	// A trap set now is on the new run, and listed with the other.
+	e.contains(e.trap(M{"pattern": "Server ready"}), `t4 [pattern "Server ready"] waiting on r2 since `)
+	if got := lines(e.call("check_log_traps", nil)); len(got) != 3 || trapID(got[1]) != "t3" || trapID(got[2]) != "t4" {
+		t.Errorf("check_log_traps, want t3 and t4: %q", got)
+	}
+}
+
+// §8.6, §8.7: a trap on a run is not carried to the next run: it does
+// not catch there, even when the same line arrives; with run_id of the
+// old run it is still listed, with what it caught.
+func TestTrapDoesNotCatchInTheNextRun(t *testing.T) {
+	e := start(t, nil)
+	s := e.dial()
+	s.send(ev("shop", "node-a", "INFO", "Server ready"))
+	e.awaitLast("shop", "r1", 1)
+	caught := e.trap(M{"pattern": "Server ready"})
+	wantLine(t, caught, `t1 \[pattern "Server ready"\] caught in r1: #1 `+reClock+` INFO node-a  Server ready`)
+	waiting := e.trap(M{"pattern": "Listening"})
+	wantLine(t, waiting, `t2 \[pattern "Listening"\] waiting on r1 since `+reSince)
+
+	// The next run, with the connection kept open, gets the same line
+	// and the line the other trap waits for.
+	e.contains(e.call("start_new_run", nil), "run r2 project shop ")
+	s.send(ev("shop", "node-a", "INFO", "Server ready"), ev("shop", "node-a", "INFO", "Listening on 8080"))
+	e.awaitLast("shop", "r2", 2)
+	e.wantIDs(e.call("grep_logs", M{"run_id": "r2", "pattern": "Server ready"}), "1")
+
+	// The new run has no trap of its own.
+	if got := e.call("check_log_traps", nil); got != "project shop\nno traps" {
+		t.Errorf("check_log_traps after the new run:\n%s", got)
+	}
+	if got := e.call("check_log_traps", M{"run_id": "r2"}); got != "project shop\nno traps" {
+		t.Errorf("check_log_traps of r2:\n%s", got)
+	}
+	// The old run's traps are as they were: what was caught, nothing
+	// counted from r2, and the waiting one still waiting on r1.
+	if got, want := e.call("check_log_traps", M{"run_id": "r1"}), "project shop\n"+caught+"\n"+waiting; got != want {
+		t.Errorf("check_log_traps of r1:\n%s\nwant:\n%s", got, want)
+	}
+
+	// The same again through an automatic run.
+	s.close()
+	e.awaitState("shop", "r2", "closed")
+	s2 := e.dial()
+	s2.send(ev("shop", "node-a", "INFO", "Server ready"), ev("shop", "node-a", "INFO", "Listening on 8080"))
+	e.awaitLast("shop", "r3", 2)
+	if got := e.call("check_log_traps", nil); got != "project shop\nno traps" {
+		t.Errorf("check_log_traps after r3:\n%s", got)
+	}
+	if got, want := e.call("check_log_traps", M{"run_id": "r1"}), "project shop\n"+caught+"\n"+waiting; got != want {
+		t.Errorf("check_log_traps of r1 after r3:\n%s\nwant:\n%s", got, want)
+	}
+	// To trap the line in the new run, the trap is set again: another trap.
+	e.contains(e.trap(M{"pattern": "Server ready"}), `t3 [pattern "Server ready"] caught in r3: #1 `)
+}
+
+// §8.6: a trap waiting for the next run takes a run started by
+// start_new_run, and catches in it.
+func TestTrapWaitingForTheNextRunTakesStartNewRun(t *testing.T) {
+	e := start(t, nil)
+
+	// A project with no run yet.
+	first := e.trap(M{"project_id": "shop", "pattern": "Server ready"})
+	wantLine(t, first, `t1 \[pattern "Server ready"\] waiting for the next run since `+reSince)
+	e.contains(e.call("start_new_run", M{"project_id": "shop", "label": "first start"}), "run r1 project shop ")
+	wantLine(t, e.trapLine("shop", "t1"), `t1 \[pattern "Server ready"\] waiting on r1 since `+reSince)
+	s := e.dial()
+	s.send(ev("shop", "node-a", "INFO", "booting"), ev("shop", "node-a", "INFO", "Server ready"))
+	e.awaitLast("shop", "r1", 2)
+	if r := e.runs("shop"); len(r) != 1 {
+		t.Fatalf("runs = %v, want r1 only", r)
+	}
+	wantLine(t, e.trapLine("shop", "t1"), `t1 \[pattern "Server ready"\] caught in r1: #2 `+reClock+` INFO node-a  Server ready`)
+
+	// After a closed run.
+	s.close()
+	e.awaitState("shop", "r1", "closed")
+	wantLine(t, e.trap(M{"pattern": "Server ready"}), `t2 \[pattern "Server ready"\] waiting for the next run since `+reSince)
+	e.contains(e.call("start_new_run", nil), "run r2 project shop ")
+	wantLine(t, e.trapLine("shop", "t2"), `t2 \[pattern "Server ready"\] waiting on r2 since `+reSince)
+	// Once it has a run it is that run's trap: the same conditions set
+	// again return it.
+	if got := trapID(e.trap(M{"pattern": "Server ready"})); got != "t2" {
+		t.Errorf("the same conditions on r2 gave %s, want t2", got)
+	}
+	s2 := e.dial()
+	s2.send(ev("shop", "node-a", "INFO", "Server ready"))
+	e.awaitLast("shop", "r2", 1)
+	wantLine(t, e.trapLine("shop", "t2"), `t2 \[pattern "Server ready"\] caught in r2: #1 `+reClock+` INFO node-a  Server ready`)
+	wantLine(t, e.trapLineOn("shop", "r1", "t1"), `t1 \[pattern "Server ready"\] caught in r1: #2 `+reClock+` INFO node-a  Server ready`)
+}
+
+// §8.7: check_log_traps with run_id of a run not held is an error.
+func TestCheckLogTrapsOfARunNotHeld(t *testing.T) {
+	e := start(t, nil)
+	s := e.dial()
+	s.send(ev("shop", "node-a", "INFO", "Server ready"), ev("shop", "node-b", "INFO", "Server ready", "logcreel.run", "par1"))
+	e.awaitLast("shop", "r1", 1)
+	e.awaitLast("shop", "ext:par1", 1)
+	e.contains(e.trap(M{"run_id": "r1", "pattern": "Server ready"}), "] caught in r1: #1 ")
+
+	for _, run := range []string{"r9", "r0", "par1", "ext:par2", "R1"} {
+		if got, want := e.fail("check_log_traps", M{"run_id": run}), `error: run "`+run+`" is not held in project "shop"`; got != want {
+			t.Errorf("run_id %q: %q, want %q", run, got, want)
+		}
+	}
+	// The runs held are not errors, with or without traps.
+	e.contains(e.call("check_log_traps", M{"run_id": "r1"}), "project shop\nt1 [")
+	if got := e.call("check_log_traps", M{"run_id": "ext:par1"}); got != "project shop\nno traps" {
+		t.Errorf("check_log_traps of ext:par1: %q", got)
+	}
+	// A project with no run yet holds no run at all.
+	e.contains(e.trap(M{"project_id": "later", "pattern": "x"}), "] waiting for the next run since ")
+	if got := e.fail("check_log_traps", M{"project_id": "later", "run_id": "r1"}); got != `error: run "r1" is not held in project "later"` {
+		t.Errorf("a project with no run: %q", got)
+	}
+	e.contains(e.call("check_log_traps", M{"project_id": "later"}), "project later\nt1 [")
 }

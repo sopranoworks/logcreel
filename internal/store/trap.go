@@ -79,36 +79,15 @@ func (t *trap) info() TrapInfo {
 	return i
 }
 
-// expireTraps removes the traps set traps.ttl ago or earlier, caught or
-// not (§8.6). The project lock is held for writing.
-func (p *Project) expireTraps(now time.Time) {
-	if len(p.traps) == 0 {
-		return
-	}
-	cut := now.Add(-p.s.trapTTL)
-	keep := p.traps[:0]
-	for _, t := range p.traps {
-		if t.set.After(cut) {
-			keep = append(keep, t)
-		}
-	}
-	for i := len(keep); i < len(p.traps); i++ {
-		p.traps[i] = nil
-	}
-	p.traps = keep
-	if p.empty() && p.emptySince.IsZero() {
-		p.emptySince = now
-	}
-}
-
 // SetTrap serves set_log_trap (§8.6). A named project not yet held is
 // created. The trap's run is the one given; without one, the latest run
 // unless it is closed or the project has no run yet, in which case the
 // trap takes the next run of any kind when it starts. The held entries
 // already in the run are searched in log_id order, and from then on
 // every entry is matched as it is received. If a trap with the same
-// conditions and the same run is held, that trap is returned. Nothing
-// waits.
+// conditions and the same run is held, that trap is returned. A trap is
+// never moved to another run, and is kept as long as its run is held,
+// that is, until the project is released. Nothing waits.
 func (s *Store) SetTrap(sel Sel, spec TrapSpec) (TrapInfo, error) {
 	for {
 		p, err := s.named(sel.Project)
@@ -153,7 +132,6 @@ func (s *Store) SetTrap(sel Sel, spec TrapSpec) (TrapInfo, error) {
 			}
 		}
 		p.traps = append(p.traps, t)
-		p.emptySince = time.Time{}
 		info := t.info()
 		p.mu.Unlock()
 		return info, nil
@@ -161,8 +139,10 @@ func (s *Store) SetTrap(sel Sel, spec TrapSpec) (TrapInfo, error) {
 }
 
 // Traps serves check_log_traps (§8.7): the project §5.3 gives for name,
-// and its traps in id order.
-func (s *Store) Traps(name string, seen *Resolved) (string, []TrapInfo, error) {
+// and in id order the traps of the run runID names, or, with runID
+// empty, those of the project's most recently started run of any kind
+// and those waiting for the next run. A run not held is an error.
+func (s *Store) Traps(name, runID string, seen *Resolved) (string, []TrapInfo, error) {
 	p, err := s.project(name)
 	if err != nil {
 		return "", nil, err
@@ -172,9 +152,22 @@ func (s *Store) Traps(name string, seen *Resolved) (string, []TrapInfo, error) {
 	}
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	out := make([]TrapInfo, len(p.traps))
-	for i, t := range p.traps {
-		out[i] = t.info()
+	var run *Run
+	if runID != "" {
+		if run, err = p.pick(runID); err != nil {
+			return "", nil, err
+		}
+		if seen != nil {
+			seen.Run = run.id
+		}
+	} else if n := len(p.runs); n > 0 {
+		run = p.runs[n-1]
+	}
+	var out []TrapInfo
+	for _, t := range p.traps {
+		if t.run == run || (runID == "" && t.run == nil) {
+			out = append(out, t.info())
+		}
 	}
 	return p.name, out, nil
 }

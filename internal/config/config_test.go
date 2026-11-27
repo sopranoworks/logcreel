@@ -22,7 +22,6 @@ func TestDefaultsWithNoFile(t *testing.T) {
 			GeneralTTL: Duration(time.Hour), ErrorTTL: Duration(6 * time.Hour),
 			EmptyProjectRelease: Duration(30 * time.Minute), ContextBefore: 30, ContextAfter: 5,
 		},
-		Traps:    Traps{TTL: Duration(time.Hour)},
 		UsageLog: UsageLog{Enabled: true, Path: "~/.local/state/logcreel/usage.jsonl", MaxBytes: 10485760},
 		Mapping: Mapping{
 			Timestamp:    []string{"@timestamp", "timestamp", "time"},
@@ -87,9 +86,6 @@ storage:
   context_before: 30                  # entries kept before each error, same node
   context_after: 5                    # entries kept after each error, same node
 
-traps:
-  ttl: "1h"                           # a trap is removed this long after it was set
-
 usage_log:
   enabled: true                                  # default true until the first release, false after
   path: "~/.local/state/logcreel/usage.jsonl"
@@ -145,8 +141,6 @@ storage:
   empty_project_release: "5m"
   context_before: 7
   context_after: 0
-traps:
-  ttl: "10m"
 json_mapping:
   level: ["lvl"]
   node_id: ["host.name", "node"]
@@ -157,7 +151,6 @@ json_mapping:
 	want := Default()
 	want.Server = Server{"127.0.0.1:19514", "localhost:19515", "/logs"}
 	want.Storage = Storage{1000, 500, 4000, Duration(90 * time.Second), Duration(150 * time.Minute), Duration(5 * time.Minute), 7, 0}
-	want.Traps = Traps{Duration(10 * time.Minute)}
 	want.Mapping.Level = []string{"lvl"}
 	want.Mapping.NodeID = []string{"host.name", "node"}
 	if !reflect.DeepEqual(cfg, want) {
@@ -212,7 +205,7 @@ func TestSummaryStacktraceLinesIsRefused(t *testing.T) {
 func TestWaitTimeoutMaxSecondsIsRefused(t *testing.T) {
 	for name, content := range map[string]string{
 		"alone":                "output:\n  wait_timeout_max_seconds: 300\n",
-		"among the other keys": "storage:\n  context_before: 7\noutput:\n  wait_timeout_max_seconds: 60\ntraps:\n  ttl: \"10m\"\n",
+		"among the other keys": "storage:\n  context_before: 7\noutput:\n  wait_timeout_max_seconds: 60\n",
 	} {
 		path := write(t, content)
 		cfg, err := Load(path)
@@ -220,12 +213,23 @@ func TestWaitTimeoutMaxSecondsIsRefused(t *testing.T) {
 			t.Errorf("%s: config %v, error = %v, want a refusal naming output and the file", name, cfg, err)
 		}
 	}
-	// traps.ttl is the key in its place; it must be greater than zero.
-	if _, err := Load(write(t, "traps:\n  ttl: \"0s\"\n")); err == nil || !strings.Contains(err.Error(), "traps.ttl: must be greater than zero") {
-		t.Errorf("traps.ttl 0s: error = %v", err)
-	}
-	if _, err := Load(write(t, "traps:\n  wait_timeout_max_seconds: 300\n")); err == nil {
-		t.Error("traps.wait_timeout_max_seconds was accepted")
+}
+
+// §3: traps.ttl no longer exists, and traps is not a section: a
+// configuration that still has either is refused at load like any
+// unknown key.
+func TestTrapsIsRefused(t *testing.T) {
+	for name, content := range map[string]string{
+		"traps.ttl":            "traps:\n  ttl: \"1h\"\n",
+		"traps with no key":    "traps: {}\n",
+		"traps with another":   "traps:\n  wait_timeout_max_seconds: 300\n",
+		"among the other keys": "storage:\n  context_before: 7\ntraps:\n  ttl: \"10m\"\nusage_log:\n  enabled: false\n",
+	} {
+		path := write(t, content)
+		cfg, err := Load(path)
+		if err == nil || cfg != nil || !strings.Contains(err.Error(), "field traps not found") || !strings.Contains(err.Error(), path) {
+			t.Errorf("%s: config %v, error = %v, want a refusal naming traps and the file", name, cfg, err)
+		}
 	}
 }
 
@@ -285,7 +289,7 @@ func TestUsageLogEnabledByDefault(t *testing.T) {
 		"an empty section":     "usage_log:\n",
 		"only path":            "usage_log:\n  path: \"/var/tmp/usage.jsonl\"\n",
 		"only max_bytes":       "usage_log:\n  max_bytes: 4096\n",
-		"another section only": "traps:\n  ttl: \"10m\"\n",
+		"another section only": "storage:\n  context_after: 9\n",
 	} {
 		cfg, err := Load(write(t, content))
 		if err != nil {

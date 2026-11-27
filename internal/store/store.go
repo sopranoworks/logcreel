@@ -35,7 +35,6 @@ const (
 // Store is the whole daemon's state.
 type Store struct {
 	st      config.Storage
-	trapTTL time.Duration
 	mapper  *mapper
 	builtin *mapper
 	now     func() time.Time
@@ -55,7 +54,6 @@ type Store struct {
 func New(cfg *config.Config) *Store {
 	return &Store{
 		st:           cfg.Storage,
-		trapTTL:      time.Duration(cfg.Traps.TTL),
 		mapper:       newMapper(cfg.Mapping),
 		builtin:      newMapper(config.DefaultMapping()),
 		now:          time.Now,
@@ -91,17 +89,18 @@ type Project struct {
 	errBytes int64
 
 	live       int       // live entries
-	emptySince time.Time // since when the project has held no entries and no trap
+	emptySince time.Time // since when the project has held no entries
 	lastUpdate atomic.Int64
 
-	traps []*trap // in id order
+	traps []*trap // in id order; kept until the project is released (§8.6)
 	trapN int     // traps set so far; ids are never reused
 
 	conns map[*Conn]*membership
 }
 
-// empty reports whether the project holds no entries and no trap.
-func (p *Project) empty() bool { return p.live == 0 && len(p.traps) == 0 }
+// empty reports whether the project holds no entries. Traps do not keep
+// a project held (§4.1).
+func (p *Project) empty() bool { return p.live == 0 }
 
 // Run is one box of logs within a project (§5).
 type Run struct {
@@ -523,10 +522,8 @@ func (p *Project) dropErrorFront() {
 	r.ctx = nil
 }
 
-// expire applies both TTLs and the traps' ttl. The project lock is held
-// for writing.
+// expire applies both TTLs. The project lock is held for writing.
 func (p *Project) expire(now time.Time) {
-	p.expireTraps(now)
 	st := &p.s.st
 	cut := now.Add(-time.Duration(st.GeneralTTL)).UnixNano()
 	for p.general.len() > 0 && p.general.front().arrival <= cut {
@@ -579,7 +576,8 @@ func (s *Store) largeRelease(freed, before int64) bool {
 }
 
 // Sweep applies the TTLs to every project and releases projects that have
-// held no entries and no trap for empty_project_release.
+// held no entries for empty_project_release, their runs and traps with
+// them.
 func (s *Store) Sweep() {
 	now := s.now()
 	before := s.total.Load()
