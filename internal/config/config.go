@@ -38,6 +38,7 @@ func (d *Duration) UnmarshalYAML(n *yaml.Node) error {
 type Config struct {
 	Server   Server   `yaml:"server"`
 	Storage  Storage  `yaml:"storage"`
+	Traps    Traps    `yaml:"traps"`
 	UsageLog UsageLog `yaml:"usage_log"`
 	Mapping  Mapping  `yaml:"json_mapping"`
 }
@@ -60,6 +61,11 @@ type Storage struct {
 	EmptyProjectRelease Duration `yaml:"empty_project_release"`
 	ContextBefore       int      `yaml:"context_before"`
 	ContextAfter        int      `yaml:"context_after"`
+}
+
+// Traps holds the limit on traps (§8.6).
+type Traps struct {
+	MaxPerRun int `yaml:"max_per_run"` // traps on one run, those waiting for it included; at least 1
 }
 
 // UsageLog holds the settings of the usage log of tool calls (§11).
@@ -129,6 +135,7 @@ func Default() *Config {
 			ContextBefore:       30,
 			ContextAfter:        5,
 		},
+		Traps: Traps{MaxPerRun: 32},
 		UsageLog: UsageLog{
 			Enabled:  usageLogEnabledByDefault,
 			Path:     "~/.local/state/logcreel/usage.jsonl",
@@ -183,6 +190,9 @@ func (c *Config) Validate() error {
 	}
 	if c.UsageLog.Enabled && c.UsageLog.Path == "" {
 		return errors.New("usage_log.path: must not be empty when usage_log.enabled is true")
+	}
+	if c.Traps.MaxPerRun < 1 {
+		return errors.New("traps.max_per_run: must be at least 1")
 	}
 	s := c.Storage
 	for _, v := range []struct {

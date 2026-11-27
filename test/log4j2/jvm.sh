@@ -1,7 +1,8 @@
 #!/bin/sh
 # Runs inside the JVM container: fetches Log4j2, compiles the demo, and
 # runs it as two nodes at once, then once more with logcreel.run set.
-# The template and log4j2.xml are the shipped files, copied unchanged.
+# The template and log4j2.xml are the files the skill ships
+# (skills/logcreel/senders/log4j2/), copied unchanged.
 set -eu
 version=$1
 work=/tmp/logcreel-e2e
@@ -10,9 +11,9 @@ cd "$work"
 
 java -version 2>&1
 java /repo/test/log4j2/Fetch.java "$work/lib" "$version"
-cp /repo/log4j2/LogCreelLayout.json /repo/log4j2/log4j2.xml "$work/classes/"
-cmp /repo/log4j2/LogCreelLayout.json "$work/classes/LogCreelLayout.json"
-cmp /repo/log4j2/log4j2.xml "$work/classes/log4j2.xml"
+cp /repo/skills/logcreel/senders/log4j2/LogCreelLayout.json /repo/skills/logcreel/senders/log4j2/log4j2.xml "$work/classes/"
+cmp /repo/skills/logcreel/senders/log4j2/LogCreelLayout.json "$work/classes/LogCreelLayout.json"
+cmp /repo/skills/logcreel/senders/log4j2/log4j2.xml "$work/classes/log4j2.xml"
 javac -cp "$work/lib/*" -d "$work/classes" /repo/test/log4j2/OrderDemo.java
 
 cp="$work/classes:$work/lib/*"

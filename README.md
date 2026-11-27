@@ -5,6 +5,11 @@ from the JVM processes on a development machine and serves them to AI
 agents over MCP. An agent can start a cluster, find the error that
 matters, trace back what led to it, fix the code, and run again.
 
+JVM servers are what LogCreel is built for. Any other process can send
+too — a script, a feed of sensor data, a program in another language —
+by writing JSON lines over TCP ([below](#any-other-process)); everything
+here applies to its lines as to a JVM's.
+
 - **Let the water flow; keep the catch.** Ordinary logs pass through a
   bounded bucket and are dropped oldest-first. Warnings and errors are
   kept longer in a separate bucket, together with the entries of the same
@@ -70,6 +75,9 @@ storage:
   context_before: 30                  # entries kept before each error, same node
   context_after: 5                    # entries kept after each error, same node
 
+traps:
+  max_per_run: 32                     # traps on one run
+
 usage_log:
   enabled: true                                  # default true until the first release, false after
   path: "~/.local/state/logcreel/usage.jsonl"
@@ -118,12 +126,17 @@ its place and keeps the connection open.
 
 ## Point a JVM at it
 
-The `log4j2/` directory holds the recommended setup:
+The sender files are part of the skill, in `skills/logcreel/senders/`,
+so that they reach every repository the skill is installed in
+([Install the skill](#install-the-skill)); there they are under
+`.claude/skills/logcreel/senders/`. For Log4j2 the recommended setup is:
 
-- `log4j2/LogCreelLayout.json` — a `JsonTemplateLayout` event template
-  based on ECS. The stack trace is sent as one string.
-- `log4j2/log4j2.xml` — a sample configuration with a `SocketAppender`
-  that sends to `127.0.0.1:9514` using that template.
+- `skills/logcreel/senders/log4j2/LogCreelLayout.json` — a
+  `JsonTemplateLayout` event template based on ECS. The stack trace is
+  sent as one string.
+- `skills/logcreel/senders/log4j2/log4j2.xml` — a sample configuration
+  with a `SocketAppender` that sends to `127.0.0.1:9514` using that
+  template.
 
 Put both files on the application's classpath, add
 `log4j-layout-template-json` next to `log4j-core`, and start each JVM
@@ -150,7 +163,9 @@ these, because threads without the MDC value would split a run.
 `trace.id` is taken from the thread-context key `trace.id`.
 
 If an application already has a `log4j2.xml`, copy the `<Socket>`
-appender from the sample into it and reference it from the loggers.
+appender from the sample into it and reference it from the loggers,
+beside the appenders it already has: the console or file output stays
+as it is.
 
 ### Logback
 
@@ -161,20 +176,43 @@ one JSON object per line. The names it gives its fields (`@timestamp`,
 `level`, `message`, `logger_name`, `thread_name`, `stack_trace`) are
 among the default candidates, so `json_mapping` needs no change.
 `logcreel.project`, `logcreel.node` and, if used, `logcreel.run` and
-`service.name` are given as the encoder's `customFields`:
+`service.name` are given as the encoder's `customFields`.
+
+The skill ships a sample, `skills/logcreel/senders/logback/logback.xml`:
+a console appender as an existing configuration would have, and beside
+it, attached to the root logger, the appender to add:
 
 ```xml
-<appender name="LogCreel" class="net.logstash.logback.appender.LogstashTcpSocketAppender">
-  <destination>127.0.0.1:9514</destination>
+<appender name="LOGCREEL" class="net.logstash.logback.appender.LogstashTcpSocketAppender">
+  <destination>${logcreel.destination:-127.0.0.1:9514}</destination>
   <encoder class="net.logstash.logback.encoder.LogstashEncoder">
-    <customFields>{"logcreel.project":"${logcreel.project}","logcreel.node":"${logcreel.node}"}</customFields>
+    <customFields>{"logcreel.project":"${logcreel.project:-}","logcreel.node":"${logcreel.node:-}"}</customFields>
   </encoder>
 </appender>
 ```
 
+The names come from the same system properties as for Log4j2
+(`-Dlogcreel.project=…`, `-Dlogcreel.node=…`); a property that is not
+set arrives as `""`, which LogCreel counts as absent.
+
 `LogstashEncoder` sends no separate exception type and message: an
 entry's line takes what follows `!` from the first line of the stack
 trace.
+
+### Any other process
+
+A process that is neither (a script, a feed of sensor data, a program
+in another language) sends by opening TCP to the input address and
+writing one JSON object per line, for example:
+
+```
+{"@timestamp":"2026-11-27T12:00:01.234Z","level":"INFO","message":"reading 42.1","logcreel.project":"sensors","logcreel.node":"probe-1"}
+```
+
+The fields are found by the default `json_mapping`; every other field is
+kept in the entry's text and can be grepped. A connection that stays
+open stays in its run. In a stream that never stops, old lines flow out:
+what must not be lost is sent at WARN or above.
 
 ## Register it with an MCP client
 
@@ -335,6 +373,13 @@ first line of the answer names them. An entry that is no longer held answers
 r1  2026-11-19 11:58:46  closed  auto  812 entries  last #1050  node-a,node-b  "label"
 ```
 
+While the daemon holds no project, `list_runs` without `project_id`
+answers:
+
+```
+no projects are held: nothing has sent logs here yet (the logcreel skill says how to send them)
+```
+
 ### Traps
 
 No tool waits for a log line. To know when a node has come up or a step
@@ -396,11 +441,25 @@ remove a trap. Traps do not keep a project held: a project that has held
 no entries for `empty_project_release` is released, its runs and traps
 with it.
 
+A run has at most `traps.max_per_run` traps (default 32, at least 1);
+the traps waiting for the next run count towards it. Every entry that
+arrives is matched against every trap of its run, caught or not, so
+traps cost receipt time ([Throughput](#throughput)); the traps of other
+runs are not visited. Setting one more is refused, while a call that
+returns a trap already set is not:
+
+```
+error: run r3 has 32 traps already (traps.max_per_run)
+error: the next run has 32 traps already (traps.max_per_run)
+```
+
 ## Install the skill
 
 The repository's `skills/` directory holds one skill, `logcreel`, which
 tells an agent that the servers' logs are already collected and which
-tool to reach for when. `logcreel skill …` installs it into a target
+tool to reach for when, and, where a process does not send to LogCreel
+yet, how to add a sender; the sender files above are in its `senders/`
+directory. `logcreel skill …` installs it into a target
 repository — the one whose JVM servers send their logs to LogCreel — in
 the same way `shoka-cli skill` distributes Shoka's skills. From that
 repository:
@@ -497,9 +556,46 @@ sh test/logback/run.sh   # a real Logback JVM sending to LogCreel, in Docker
 ```
 
 The last two need Docker. Each builds and runs LogCreel in one container
-and real JVMs in another: Log4j2 using the files in `log4j2/` unchanged,
-Logback using `logstash-logback-encoder` and `test/logback/logback.xml`.
-Both containers are removed when it ends.
+and real JVMs in another: Log4j2 using the files in
+`skills/logcreel/senders/log4j2/` unchanged, Logback using
+`logstash-logback-encoder` and the sample
+`skills/logcreel/senders/logback/logback.xml` unchanged. Both containers
+are removed when it ends.
+
+## Throughput
+
+Lines per second received and held, with the default configuration:
+
+| lines sent from | no trap | 32 regex traps on the run |
+|---|---|---|
+| one connection | 497,790 | 230,554 |
+| four connections at once | 1,430,210 | 304,943 |
+
+- Each line is 300 bytes, newline included: a JSON object of the shape
+  the Log4j2 template sends (timestamp, level, message, logger, thread,
+  project, node).
+- The 32 traps (`traps.max_per_run`) are regular expressions,
+  `Started OrderService01 in [0-9.]+ seconds` to `…32…`, that no line
+  matches, so every line is matched against all 32.
+- Measured on an Intel Core i9-13900K (32 logical CPUs), 64 GB of
+  memory, macOS 15.7.5, Go 1.27.2, with the sender and the daemon in one
+  process. Each figure is the median of three runs.
+
+It is measured by a test in the repository, run on demand:
+
+```sh
+nice -n 10 go test -tags throughput -count=1 -v ./test/throughput/
+```
+
+The test sends over TCP to a daemon with the default configuration (on
+ephemeral ports, its usage log in a temporary directory) and takes the
+time from the first line sent until `list_runs` shows every line held.
+The default general bucket holds about 220,000 such lines, which are
+received in well under a second, so one case is several rounds of
+200,000 lines, each to a daemon of its own, until the rounds together
+have lasted three seconds; the figure is all the lines sent divided by
+the summed time. A round in which fewer lines are held than were sent
+fails the test.
 
 ## License
 

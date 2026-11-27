@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -57,7 +58,7 @@ func newSkillEnv(t *testing.T) *skillEnv {
 
 	// The source: a copy of this repository's skills/logcreel as its
 	// skills/.
-	for _, name := range []string{"SKILL.md", skillmeta.FileYAML} {
+	for _, name := range skillFiles(t) {
 		data, err := os.ReadFile(filepath.Join("skills", "logcreel", name))
 		if err != nil {
 			t.Fatal(err)
@@ -368,4 +369,85 @@ func TestSkillCommandErrors(t *testing.T) {
 		}
 	}
 	e.absent(filepath.Join(e.target, ".claude"))
+}
+
+// skillFiles lists every regular file of this repository's
+// skills/logcreel, .skill-meta.yaml included, as slash-separated paths
+// relative to it.
+func skillFiles(t *testing.T) []string {
+	t.Helper()
+	dir := filepath.Join("skills", "logcreel")
+	var out []string
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return err
+		}
+		rel, err := filepath.Rel(dir, p)
+		out = append(out, filepath.ToSlash(rel))
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// §13.2, §9, §9.1: the stamp of the repository's skill covers every
+// file of the skill directory, the sender files included, with the
+// hashes of the files as they are; and each sender file SKILL.md names
+// exists there.
+func TestSkillStampCoversEveryFile(t *testing.T) {
+	dir := filepath.Join("skills", "logcreel")
+	meta, err := skillmeta.Read(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.Signature != skillSignature {
+		t.Errorf("signature %q, want %q", meta.Signature, skillSignature)
+	}
+	have, err := skillmeta.HashFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := skillFiles(t)
+	if len(files) != len(meta.Files)+1 {
+		t.Errorf("the directory holds %q; the stamp covers %d files", files, len(meta.Files))
+	}
+	for _, name := range files {
+		if name == skillmeta.FileYAML {
+			continue
+		}
+		switch sum, ok := meta.Files[name]; {
+		case !ok:
+			t.Errorf("%s is not covered by the stamp", name)
+		case sum != have[name]:
+			t.Errorf("%s: the stamp records %s, the file is %s", name, sum, have[name])
+		}
+	}
+	if ok, err := meta.Integrity(dir); err != nil || !ok {
+		t.Errorf("the stamp does not verify: %v, %v", ok, err)
+	}
+
+	// The sender files SKILL.md names.
+	skill, err := os.ReadFile(filepath.Join(dir, "SKILL.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	named := regexp.MustCompile("`(senders/[^`]*[^/`])`").FindAllStringSubmatch(string(skill), -1)
+	want := []string{"senders/log4j2/LogCreelLayout.json", "senders/log4j2/log4j2.xml", "senders/logback/logback.xml"}
+	var got []string
+	for _, m := range named {
+		got = append(got, m[1])
+	}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Errorf("SKILL.md names the sender files %q, want %q", got, want)
+	}
+	for _, name := range got {
+		if info, err := os.Stat(filepath.Join(dir, filepath.FromSlash(name))); err != nil || !info.Mode().IsRegular() {
+			t.Errorf("%s, named in SKILL.md, is not a file of the skill: %v", name, err)
+		}
+		if _, ok := meta.Files[name]; !ok {
+			t.Errorf("%s, named in SKILL.md, is not covered by the stamp", name)
+		}
+	}
 }

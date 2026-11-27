@@ -29,6 +29,7 @@ func (c *TrapSpec) key() string {
 // trap is one trap of a project. Guarded by the project lock.
 type trap struct {
 	id     string
+	n      int // the number in the id
 	spec   TrapSpec
 	key    string
 	filter func(*Entry) bool // nodes and service_name
@@ -87,7 +88,10 @@ func (t *trap) info() TrapInfo {
 // every entry is matched as it is received. If a trap with the same
 // conditions and the same run is held, that trap is returned. A trap is
 // never moved to another run, and is kept as long as its run is held,
-// that is, until the project is released. Nothing waits.
+// that is, until the project is released. A run has at most
+// traps.max_per_run traps, those waiting for it counted: one more is
+// refused, but a call that returns a trap already held is not. Nothing
+// waits.
 func (s *Store) SetTrap(sel Sel, spec TrapSpec) (TrapInfo, error) {
 	for {
 		p, err := s.named(sel.Project)
@@ -112,18 +116,31 @@ func (s *Store) SetTrap(sel Sel, spec TrapSpec) (TrapInfo, error) {
 		if run != nil {
 			sel.saw(p.name, run.id)
 		}
+		// The traps the new one would join: its run's, or those waiting
+		// for the next run.
+		held := &p.waiting
+		if run != nil {
+			held = &run.traps
+		}
 		key := spec.key()
-		for _, t := range p.traps {
-			if t.key == key && t.run == run {
+		for _, t := range *held {
+			if t.key == key {
 				info := t.info()
 				p.mu.Unlock()
 				return info, nil
 			}
 		}
+		if len(*held) >= s.maxTraps {
+			p.mu.Unlock()
+			if run != nil {
+				return TrapInfo{}, fmt.Errorf("run %s has %d traps already (traps.max_per_run)", run.id, s.maxTraps)
+			}
+			return TrapInfo{}, fmt.Errorf("the next run has %d traps already (traps.max_per_run)", s.maxTraps)
+		}
 		p.trapN++
 		filter := Sel{Nodes: spec.Nodes, Service: spec.Service}
 		t := &trap{
-			id: "t" + strconv.Itoa(p.trapN), spec: spec, key: key,
+			id: "t" + strconv.Itoa(p.trapN), n: p.trapN, spec: spec, key: key,
 			filter: filter.filter(), set: s.now(), run: run,
 		}
 		if run != nil {
@@ -131,7 +148,7 @@ func (s *Store) SetTrap(sel Sel, spec TrapSpec) (TrapInfo, error) {
 				t.offer(e)
 			}
 		}
-		p.traps = append(p.traps, t)
+		*held = append(*held, t)
 		info := t.info()
 		p.mu.Unlock()
 		return info, nil
@@ -163,10 +180,22 @@ func (s *Store) Traps(name, runID string, seen *Resolved) (string, []TrapInfo, e
 	} else if n := len(p.runs); n > 0 {
 		run = p.runs[n-1]
 	}
+	var of, waiting []*trap
+	if run != nil {
+		of = run.traps
+	}
+	if runID == "" {
+		waiting = p.waiting
+	}
+	// Both are in id order; so is what is returned.
 	var out []TrapInfo
-	for _, t := range p.traps {
-		if t.run == run || (runID == "" && t.run == nil) {
-			out = append(out, t.info())
+	for len(of) > 0 || len(waiting) > 0 {
+		if len(waiting) == 0 || (len(of) > 0 && of[0].n < waiting[0].n) {
+			out = append(out, of[0].info())
+			of = of[1:]
+		} else {
+			out = append(out, waiting[0].info())
+			waiting = waiting[1:]
 		}
 	}
 	return p.name, out, nil

@@ -1,5 +1,6 @@
 // Package log4j2 holds the test that sends to LogCreel from a real Log4j2
-// JVM using the shipped template and sample configuration unchanged.
+// JVM using the template and sample configuration the skill ships
+// (skills/logcreel/senders/log4j2/) unchanged.
 //
 // It runs entirely in throwaway Docker containers; start it with
 //

@@ -9,7 +9,8 @@
 #           inside the container), then runs the Go test that asks it
 #           over MCP, and prints the usage log of those calls
 #   jvm     downloads the Log4j2 jars, compiles OrderDemo.java and runs it
-#           with the shipped LogCreelLayout.json and log4j2.xml
+#           with the LogCreelLayout.json and log4j2.xml the skill ships
+#           (skills/logcreel/senders/log4j2/)
 #
 # Nothing is written on the host; both containers are removed at the end.
 #

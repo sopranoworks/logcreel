@@ -205,7 +205,7 @@ func (s *server) listRuns(_ context.Context, raw json.RawMessage, seen *store.Re
 		seen.Project = a.ProjectID
 	}
 	if len(groups) == 0 {
-		return "no projects are held", nil
+		return noProjects, nil
 	}
 	var b strings.Builder
 	for _, g := range groups {
@@ -409,6 +409,9 @@ func with(base map[string]any, more map[string]any) map[string]any {
 	return out
 }
 
+// noProjects is list_runs's answer when the daemon holds no project (§7).
+const noProjects = "no projects are held: nothing has sent logs here yet (the logcreel skill says how to send them)"
+
 // Instructions is what the server tells a client when it connects
 // (§12.1).
 const Instructions = "LogCreel has already collected the logs of the JVM servers that send to it — every node, as they run. " +
@@ -417,7 +420,8 @@ const Instructions = "LogCreel has already collected the logs of the JVM servers
 	"To know when the servers have come up, set a trap for each startup line with `set_log_trap` (before or right after starting them), go on with your work, and look with `check_log_traps`; nothing here waits. " +
 	"`grep_logs` with `output: count` gives a count per node. " +
 	"When a test or a request fails, look for what happened on the server side: `grep_logs` with `min_level: ERROR` (each line shows the exception and its root cause), " +
-	"then `get_surrounding_logs` around the `#id` you found, then `get_log_detail` for the whole entry and its stack trace."
+	"then `get_surrounding_logs` around the `#id` you found, then `get_log_detail` for the whole entry and its stack trace. " +
+	"If `list_runs` shows nothing for the processes you work on, they do not send here yet: the logcreel skill says how to add a sender beside their existing output."
 
 // The tool descriptions (§12.2).
 const (

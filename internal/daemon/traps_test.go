@@ -2,6 +2,7 @@ package daemon_test
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -288,7 +289,7 @@ func TestSameConditionsReturnTheSameTrap(t *testing.T) {
 func TestProjectHoldingOnlyATrapIsReleased(t *testing.T) {
 	const release = 400 * time.Millisecond
 	e := start(t, func(c *config.Config) { c.Storage.EmptyProjectRelease = config.Duration(release) })
-	if got := e.call("list_runs", nil); got != "no projects are held" {
+	if got := e.call("list_runs", nil); got != "no projects are held: nothing has sent logs here yet (the logcreel skill says how to send them)" {
 		t.Fatalf("list_runs = %q", got)
 	}
 
@@ -306,7 +307,7 @@ func TestProjectHoldingOnlyATrapIsReleased(t *testing.T) {
 
 	await(t, "release of the project holding only a trap", func() bool {
 		out, _ := e.callOn(e.a, "list_runs", nil)
-		return out == "no projects are held"
+		return out == "no projects are held: nothing has sent logs here yet (the logcreel skill says how to send them)"
 	})
 	if got := e.fail("check_log_traps", M{"project_id": "trapped"}); got != `error: project "trapped" is not held; no projects are held` {
 		t.Errorf("check_log_traps of the released project: %q", got)
@@ -617,4 +618,148 @@ func TestCheckLogTrapsOfARunNotHeld(t *testing.T) {
 		t.Errorf("a project with no run: %q", got)
 	}
 	e.contains(e.call("check_log_traps", M{"project_id": "later"}), "project later\nt1 [")
+}
+
+// maxTraps starts a daemon whose traps.max_per_run is n.
+func maxTraps(t *testing.T, n int) *env {
+	t.Helper()
+	return start(t, func(c *config.Config) { c.Traps.MaxPerRun = n })
+}
+
+// §8.6: a run takes traps.max_per_run traps and refuses one more with
+// the line of §8.6; a call that returns a trap already set is not
+// refused.
+func TestRunTakesMaxPerRunTraps(t *testing.T) {
+	e := maxTraps(t, 3)
+	s := e.dial()
+	s.send(ev("shop", "node-a", "INFO", "booting"))
+	e.awaitLast("shop", "r1", 1)
+
+	var set []string
+	for _, pattern := range []string{"one", "two", "booting"} {
+		set = append(set, e.trap(M{"pattern": pattern}))
+	}
+	wantLine(t, set[0], `t1 \[pattern "one"\] waiting on r1 since `+reSince)
+	wantLine(t, set[2], `t3 \[pattern "booting"\] caught in r1: #1 `+reClock+` INFO node-a  booting`)
+
+	const refused = "error: run r1 has 3 traps already (traps.max_per_run)"
+	if got := e.fail("set_log_trap", M{"pattern": "four"}); got != refused {
+		t.Errorf("a fourth trap: %q, want %q", got, refused)
+	}
+	// Named by run_id it is the same run and the same limit; a caught
+	// trap counts like a waiting one.
+	if got := e.fail("set_log_trap", M{"run_id": "r1", "pattern": "four"}); got != refused {
+		t.Errorf("a fourth trap with run_id: %q, want %q", got, refused)
+	}
+	// The same conditions as a trap already set: that trap, not a refusal.
+	for i, pattern := range []string{"one", "two", "booting"} {
+		if got := e.trap(M{"pattern": pattern}); got != set[i] {
+			t.Errorf("the same conditions again:\n%s\nwant the trap already set:\n%s", got, set[i])
+		}
+	}
+	if got, want := e.call("check_log_traps", nil), "project shop\n"+strings.Join(set, "\n"); got != want {
+		t.Errorf("check_log_traps:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// §8.6: the traps waiting for the next run are limited in the same way,
+// and count towards the run that takes them.
+func TestNextRunTakesMaxPerRunTraps(t *testing.T) {
+	e := maxTraps(t, 3)
+	var set []string
+	for _, pattern := range []string{"one", "two", "three"} {
+		set = append(set, e.trap(M{"project_id": "shop", "pattern": pattern}))
+	}
+	wantLine(t, set[2], `t3 \[pattern "three"\] waiting for the next run since `+reSince)
+
+	const refused = "error: the next run has 3 traps already (traps.max_per_run)"
+	if got := e.fail("set_log_trap", M{"project_id": "shop", "pattern": "four"}); got != refused {
+		t.Errorf("a fourth trap for the next run: %q, want %q", got, refused)
+	}
+	if got := e.trap(M{"project_id": "shop", "pattern": "two"}); got != set[1] {
+		t.Errorf("the same conditions again:\n%s\nwant the trap already set:\n%s", got, set[1])
+	}
+
+	// The run starts and takes the three: it is full.
+	s := e.dial()
+	s.send(ev("shop", "node-a", "INFO", "booting"))
+	e.awaitLast("shop", "r1", 1)
+	out := lines(e.call("check_log_traps", M{"run_id": "r1"}))
+	if len(out) != 4 {
+		t.Fatalf("check_log_traps of r1: %q, want the three traps", out)
+	}
+	wantLine(t, out[1], `t1 \[pattern "one"\] waiting on r1 since `+reSince)
+	if got, want := e.fail("set_log_trap", M{"pattern": "four"}), "error: run r1 has 3 traps already (traps.max_per_run)"; got != want {
+		t.Errorf("a fourth trap on the run that took three waiting ones: %q, want %q", got, want)
+	}
+	// The same conditions on that run: the trap it took, not a refusal.
+	if got := e.trap(M{"pattern": "two"}); got != out[2] {
+		t.Errorf("the same conditions on the run:\n%s\nwant:\n%s", got, out[2])
+	}
+}
+
+// §8.6: the limit is per run. The traps of an earlier run do not count
+// towards a new run, nor towards the traps waiting for the next one.
+func TestTrapsOfAnEarlierRunDoNotCountTowardsANewRun(t *testing.T) {
+	e := maxTraps(t, 2)
+	s := e.dial()
+	s.send(ev("shop", "node-a", "INFO", "booting"))
+	e.awaitLast("shop", "r1", 1)
+	e.trap(M{"pattern": "one"})
+	e.trap(M{"pattern": "two"})
+	if got, want := e.fail("set_log_trap", M{"pattern": "three"}), "error: run r1 has 2 traps already (traps.max_per_run)"; got != want {
+		t.Fatalf("a third trap on r1: %q, want %q", got, want)
+	}
+
+	// r1 is full and closed: the next run still has room for two.
+	s.close()
+	e.awaitState("shop", "r1", "closed")
+	wantLine(t, e.trap(M{"pattern": "three"}), `t3 \[pattern "three"\] waiting for the next run since `+reSince)
+	wantLine(t, e.trap(M{"pattern": "four"}), `t4 \[pattern "four"\] waiting for the next run since `+reSince)
+	if got, want := e.fail("set_log_trap", M{"pattern": "five"}), "error: the next run has 2 traps already (traps.max_per_run)"; got != want {
+		t.Errorf("a third trap for the next run: %q, want %q", got, want)
+	}
+
+	// r2 takes those two. r3, started by hand, has none: two more fit.
+	s = e.dial()
+	s.send(ev("shop", "node-a", "INFO", "booting again"))
+	e.awaitLast("shop", "r2", 1)
+	if got, want := e.fail("set_log_trap", M{"pattern": "five"}), "error: run r2 has 2 traps already (traps.max_per_run)"; got != want {
+		t.Errorf("a third trap on r2: %q, want %q", got, want)
+	}
+	e.call("start_new_run", nil)
+	wantLine(t, e.trap(M{"pattern": "five"}), `t5 \[pattern "five"\] waiting on r3 since `+reSince)
+	wantLine(t, e.trap(M{"pattern": "six"}), `t6 \[pattern "six"\] waiting on r3 since `+reSince)
+	if got, want := e.fail("set_log_trap", M{"pattern": "seven"}), "error: run r3 has 2 traps already (traps.max_per_run)"; got != want {
+		t.Errorf("a third trap on r3: %q, want %q", got, want)
+	}
+	// Each earlier run still has its own two, and is still full.
+	for run, ids := range map[string][2]string{"r1": {"t1", "t2"}, "r2": {"t3", "t4"}, "r3": {"t5", "t6"}} {
+		out := lines(e.call("check_log_traps", M{"run_id": run}))
+		if len(out) != 3 || trapID(out[1]) != ids[0] || trapID(out[2]) != ids[1] {
+			t.Errorf("check_log_traps of %s: %q, want %v", run, out, ids)
+		}
+		if got, want := e.fail("set_log_trap", M{"run_id": run, "pattern": "eight"}), "error: run "+run+" has 2 traps already (traps.max_per_run)"; got != want {
+			t.Errorf("one more trap on %s: %q, want %q", run, got, want)
+		}
+	}
+}
+
+// §3, §8.6: with the default configuration a run takes 32 traps.
+func TestDefaultMaxPerRunIs32(t *testing.T) {
+	e := start(t, nil)
+	s := e.dial()
+	s.send(ev("shop", "node-a", "INFO", "booting"))
+	e.awaitLast("shop", "r1", 1)
+	for i := 1; i <= 32; i++ {
+		if got := trapID(e.trap(M{"pattern": "line " + strconv.Itoa(i)})); got != "t"+strconv.Itoa(i) {
+			t.Fatalf("trap %d has id %q", i, got)
+		}
+	}
+	if got, want := e.fail("set_log_trap", M{"pattern": "line 33"}), "error: run r1 has 32 traps already (traps.max_per_run)"; got != want {
+		t.Errorf("the 33rd trap: %q, want %q", got, want)
+	}
+	if out := lines(e.call("check_log_traps", nil)); len(out) != 33 {
+		t.Errorf("check_log_traps shows %d lines, want the project line and 32 traps", len(out))
+	}
 }

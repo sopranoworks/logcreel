@@ -213,7 +213,7 @@ func TestProjectIDOmission(t *testing.T) {
 	if got := e.fail("grep_logs", nil); got != "error: no projects are held" {
 		t.Errorf("got %q", got)
 	}
-	if got := e.call("list_runs", nil); got != "no projects are held" {
+	if got := e.call("list_runs", nil); got != "no projects are held: nothing has sent logs here yet (the logcreel skill says how to send them)" {
 		t.Errorf("got %q", got)
 	}
 

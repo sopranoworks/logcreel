@@ -22,6 +22,7 @@ func TestDefaultsWithNoFile(t *testing.T) {
 			GeneralTTL: Duration(time.Hour), ErrorTTL: Duration(6 * time.Hour),
 			EmptyProjectRelease: Duration(30 * time.Minute), ContextBefore: 30, ContextAfter: 5,
 		},
+		Traps:    Traps{MaxPerRun: 32},
 		UsageLog: UsageLog{Enabled: true, Path: "~/.local/state/logcreel/usage.jsonl", MaxBytes: 10485760},
 		Mapping: Mapping{
 			Timestamp:    []string{"@timestamp", "timestamp", "time"},
@@ -85,6 +86,9 @@ storage:
   empty_project_release: "30m"        # an empty project is released after this
   context_before: 30                  # entries kept before each error, same node
   context_after: 5                    # entries kept after each error, same node
+
+traps:
+  max_per_run: 32                     # traps on one run (revision 12)
 
 usage_log:
   enabled: true                                  # default true until the first release, false after
@@ -215,20 +219,53 @@ func TestWaitTimeoutMaxSecondsIsRefused(t *testing.T) {
 	}
 }
 
-// §3: traps.ttl no longer exists, and traps is not a section: a
-// configuration that still has either is refused at load like any
-// unknown key.
+// §3: traps.ttl no longer exists: a configuration that still has it, or
+// any other unknown key under traps, is refused at load like any unknown
+// key. traps is a section again (traps.max_per_run, revision 12): with
+// no key it loads to the defaults.
 func TestTrapsIsRefused(t *testing.T) {
-	for name, content := range map[string]string{
-		"traps.ttl":            "traps:\n  ttl: \"1h\"\n",
-		"traps with no key":    "traps: {}\n",
-		"traps with another":   "traps:\n  wait_timeout_max_seconds: 300\n",
-		"among the other keys": "storage:\n  context_before: 7\ntraps:\n  ttl: \"10m\"\nusage_log:\n  enabled: false\n",
+	for name, c := range map[string]struct{ content, key string }{
+		"traps.ttl":            {"traps:\n  ttl: \"1h\"\n", "ttl"},
+		"traps with another":   {"traps:\n  wait_timeout_max_seconds: 300\n", "wait_timeout_max_seconds"},
+		"among the other keys": {"storage:\n  context_before: 7\ntraps:\n  ttl: \"10m\"\nusage_log:\n  enabled: false\n", "ttl"},
+		"beside max_per_run":   {"traps:\n  max_per_run: 8\n  ttl: \"10m\"\n", "ttl"},
 	} {
+		path := write(t, c.content)
+		cfg, err := Load(path)
+		if err == nil || cfg != nil || !strings.Contains(err.Error(), "field "+c.key+" not found") || !strings.Contains(err.Error(), path) {
+			t.Errorf("%s: config %v, error = %v, want a refusal naming %s and the file", name, cfg, err, c.key)
+		}
+	}
+	cfg, err := Load(write(t, "traps: {}\n"))
+	if err != nil || !reflect.DeepEqual(cfg, Default()) {
+		t.Errorf("traps with no key: %+v, %v, want the defaults", cfg, err)
+	}
+}
+
+// §3, §8.6: traps.max_per_run is 32 by default and at least 1; 0 or less
+// is refused at load.
+func TestTrapsMaxPerRun(t *testing.T) {
+	if got := Default().Traps.MaxPerRun; got != 32 {
+		t.Errorf("the default of traps.max_per_run is %d, want 32", got)
+	}
+	for content, want := range map[string]int{
+		"traps:\n  max_per_run: 1\n":     1,
+		"traps:\n  max_per_run: 500\n":   500,
+		"storage:\n  context_after: 9\n": 32,
+		"traps:\n  # nothing set here\n": 32,
+	} {
+		cfg, err := Load(write(t, content))
+		if err != nil {
+			t.Errorf("%q: %v", content, err)
+		} else if cfg.Traps.MaxPerRun != want {
+			t.Errorf("%q: traps.max_per_run = %d, want %d", content, cfg.Traps.MaxPerRun, want)
+		}
+	}
+	for _, content := range []string{"traps:\n  max_per_run: 0\n", "traps:\n  max_per_run: -1\n"} {
 		path := write(t, content)
 		cfg, err := Load(path)
-		if err == nil || cfg != nil || !strings.Contains(err.Error(), "field traps not found") || !strings.Contains(err.Error(), path) {
-			t.Errorf("%s: config %v, error = %v, want a refusal naming traps and the file", name, cfg, err)
+		if err == nil || cfg != nil || !strings.Contains(err.Error(), "traps.max_per_run: must be at least 1") || !strings.Contains(err.Error(), path) {
+			t.Errorf("%q: config %v, error = %v, want a refusal naming traps.max_per_run and the file", content, cfg, err)
 		}
 	}
 }

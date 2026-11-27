@@ -9,7 +9,8 @@
 #           inside the container; no json_mapping), then runs the Go
 #           test that asks it over MCP
 #   jvm     downloads the Logback and logstash-logback-encoder jars,
-#           compiles OrderDemo.java and runs it with logback.xml
+#           compiles OrderDemo.java and runs it with the sample logback.xml
+#           the skill ships (skills/logcreel/senders/logback/)
 #
 # Nothing is written on the host; both containers are removed at the end.
 #

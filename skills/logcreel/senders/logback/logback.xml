@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Sample Logback configuration that sends to LogCreel.
+
+  The CONSOLE appender stands for what an existing configuration already
+  has; it stays as it is. The LOGCREEL appender is the one to add: copy
+  it into the existing logback.xml and attach it to the root logger
+  beside the others. Start the JVM with
+
+    -Dlogcreel.project=<project> -Dlogcreel.node=<node>
+
+  Optional: -Dlogcreel.destination=<host:port> when LogCreel does not
+  listen on 127.0.0.1:9514.
+
+  Needs net.logstash.logback:logstash-logback-encoder (and the Jackson
+  jars it depends on).
+-->
+<configuration>
+  <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+    <encoder>
+      <pattern>%d{HH:mm:ss.SSS} %-5level [%thread] %logger{36} - %msg%n</pattern>
+    </encoder>
+  </appender>
+
+  <appender name="LOGCREEL" class="net.logstash.logback.appender.LogstashTcpSocketAppender">
+    <destination>${logcreel.destination:-127.0.0.1:9514}</destination>
+    <encoder class="net.logstash.logback.encoder.LogstashEncoder">
+      <customFields>{"logcreel.project":"${logcreel.project:-}","logcreel.node":"${logcreel.node:-}"}</customFields>
+    </encoder>
+  </appender>
+
+  <root level="INFO">
+    <appender-ref ref="CONSOLE"/>
+    <appender-ref ref="LOGCREEL"/>
+  </root>
+</configuration>

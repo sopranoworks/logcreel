@@ -1,7 +1,9 @@
 #!/bin/sh
 # Runs inside the JVM container: fetches Logback, logstash-logback-encoder
 # and what they need, compiles the demo, and runs it as two nodes at
-# once. logback.xml is the file beside this script, copied unchanged.
+# once. logback.xml is the sample the skill ships
+# (skills/logcreel/senders/logback/logback.xml), copied unchanged: the
+# project and the node come from the two -Dlogcreel.* properties.
 set -eu
 logback=$1
 encoder=$2
@@ -20,8 +22,8 @@ java /repo/test/logback/Fetch.java "$work/lib" \
     "com.fasterxml.jackson.core:jackson-databind:$jackson" \
     "com.fasterxml.jackson.core:jackson-core:$jackson" \
     "com.fasterxml.jackson.core:jackson-annotations:$jackson"
-cp /repo/test/logback/logback.xml "$work/classes/"
-cmp /repo/test/logback/logback.xml "$work/classes/logback.xml"
+cp /repo/skills/logcreel/senders/logback/logback.xml "$work/classes/"
+cmp /repo/skills/logcreel/senders/logback/logback.xml "$work/classes/logback.xml"
 javac -cp "$work/lib/*" -d "$work/classes" /repo/test/logback/OrderDemo.java
 
 cp="$work/classes:$work/lib/*"

@@ -34,10 +34,11 @@ const (
 
 // Store is the whole daemon's state.
 type Store struct {
-	st      config.Storage
-	mapper  *mapper
-	builtin *mapper
-	now     func() time.Time
+	st       config.Storage
+	maxTraps int // traps.max_per_run (§8.6)
+	mapper   *mapper
+	builtin  *mapper
+	now      func() time.Time
 
 	mu       sync.RWMutex
 	projects map[string]*Project
@@ -54,6 +55,7 @@ type Store struct {
 func New(cfg *config.Config) *Store {
 	return &Store{
 		st:           cfg.Storage,
+		maxTraps:     cfg.Traps.MaxPerRun,
 		mapper:       newMapper(cfg.Mapping),
 		builtin:      newMapper(config.DefaultMapping()),
 		now:          time.Now,
@@ -92,8 +94,11 @@ type Project struct {
 	emptySince time.Time // since when the project has held no entries
 	lastUpdate atomic.Int64
 
-	traps []*trap // in id order; kept until the project is released (§8.6)
-	trapN int     // traps set so far; ids are never reused
+	// The traps waiting for the next run, in id order. A trap that has
+	// a run is held by that run (Run.traps); all are kept until the
+	// project is released (§8.6).
+	waiting []*trap
+	trapN   int // traps set so far; ids are never reused
 
 	conns map[*Conn]*membership
 }
@@ -119,6 +124,8 @@ type Run struct {
 	held    int               // live entries
 
 	nodes map[string]*node
+
+	traps []*trap // the run's traps, in id order; at most traps.max_per_run
 }
 
 type node struct {
@@ -304,11 +311,10 @@ func (p *Project) newRun(id, label, boundary string, now time.Time) *Run {
 	p.runs = append(p.runs, r)
 	p.byID[id] = r
 	// The traps waiting for the next run take this one (§8.6).
-	for _, t := range p.traps {
-		if t.run == nil {
-			t.run = r
-		}
+	for _, t := range p.waiting {
+		t.run = r
 	}
+	r.traps, p.waiting = p.waiting, nil
 	return r
 }
 
@@ -439,11 +445,10 @@ func (p *Project) insert(run *Run, cv converted, now time.Time) {
 		nd.recent.pop()
 	}
 
-	// The traps on this run are matched on receipt (§10).
-	for _, t := range p.traps {
-		if t.run == run {
-			t.offer(e)
-		}
+	// The entry is matched against the traps of its run, caught or not;
+	// the traps of other runs are not visited (§10).
+	for _, t := range run.traps {
+		t.offer(e)
 	}
 
 	p.emptySince = time.Time{}

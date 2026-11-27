@@ -1,6 +1,6 @@
 ---
 name: logcreel
-description: Use when you start, test or debug JVM servers that send their logs to LogCreel — to check the servers came up, or to find why a test or a request failed. The logs of every node are already collected and can be grepped through the LogCreel MCP tools.
+description: Use when you start, test or debug JVM servers that send their logs to LogCreel — to check the servers came up, or to find why a test or a request failed. The logs of every node are already collected and can be grepped through the LogCreel MCP tools. Also when a process's logs or data are not in LogCreel yet — how to send them (Log4j2, Logback, or any process over TCP).
 ---
 
 # LogCreel
@@ -47,3 +47,33 @@ starts a new run by itself.
 
 If something you need was not kept (only errors and what led to them
 are kept for long), raise its log level to WARN and run again.
+
+## When the logs are not in LogCreel
+
+If `list_runs` shows no project for the processes you work on, or not
+the nodes you expect, they do not send here yet. Add a sender beside
+their existing output: a logger can have several appenders, and the
+console or file output stays as it is. Name the system with
+`logcreel.project` (one name for all its processes) and each process
+with `logcreel.node`.
+
+- **Log4j2**: put `senders/log4j2/LogCreelLayout.json` on the classpath
+  and add the `SocketAppender` of `senders/log4j2/log4j2.xml`; start
+  each JVM with `-Dlogcreel.project=… -Dlogcreel.node=…`.
+- **Logback**: add the dependency
+  `net.logstash.logback:logstash-logback-encoder` and the `LOGCREEL`
+  appender of `senders/logback/logback.xml` to the root logger; the same
+  `-D` properties.
+- **Any other process** (a script, a feed of sensor data, another
+  language): open TCP to `127.0.0.1:9514` and write one JSON object per
+  line:
+
+  ```
+  {"@timestamp":"2026-11-27T12:00:01.234Z","level":"INFO","message":"reading 42.1","logcreel.project":"sensors","logcreel.node":"probe-1"}
+  ```
+
+  Other fields are kept and can be grepped. In a stream that never
+  stops, old lines flow out: send at WARN what must not be lost, and
+  trap what you wait for.
+
+The `senders/` files are in this skill's directory.

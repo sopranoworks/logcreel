@@ -103,7 +103,7 @@ func TestSetLogTrapCreatesProjectAndTakesFirstRun(t *testing.T) {
 			t.Errorf("%s: got %q", tool, got)
 		}
 	}
-	if got := e.call("list_runs", nil); got != "no projects are held" {
+	if got := e.call("list_runs", nil); got != "no projects are held: nothing has sent logs here yet (the logcreel skill says how to send them)" {
 		t.Errorf("a failed call created a project: %q", got)
 	}
 
@@ -160,7 +160,7 @@ func TestStateIsLostOnRestart(t *testing.T) {
 	if e2.d.TCPAddr() != tcp {
 		t.Fatalf("restarted on %s, want %s", e2.d.TCPAddr(), tcp)
 	}
-	if got := e2.call("list_runs", nil); got != "no projects are held" {
+	if got := e2.call("list_runs", nil); got != "no projects are held: nothing has sent logs here yet (the logcreel skill says how to send them)" {
 		t.Errorf("the restarted daemon holds: %q", got)
 	}
 	if got := e2.d.Store.TotalBytes(); got != 0 {
