@@ -25,7 +25,9 @@ here applies to its lines as to a JVM's.
   search answers one line per match, with the exception and its root
   cause; an entry's whole text only when asked.
 
-All state is in memory and is lost when the daemon stops.
+All state is in memory and is lost when the daemon stops: a daemon
+started again holds nothing, and numbers every project's runs from `r1`
+and its traps from `t1`.
 
 ## Run it
 
@@ -306,6 +308,11 @@ inside a trap line:
   `<- <root cause>` when its stack trace has a root cause (the last
   `Caused by:` line).
 
+A line shows only the entry's time, level, node and message. Which code
+wrote it (its logger), its thread, MDC values and every other field it
+was sent with are not on the line: `get_log_detail` with the line's
+`#id` shows them.
+
 After the entries `grep_logs` writes the match line:
 
 ```
@@ -338,8 +345,13 @@ the highest `log_id`s below it and the `after` entries with the lowest
 `log_id`s above it. A position (`newer_than`, `around`) is any integer:
 it need not be the `log_id` of a held entry, or of any entry.
 
-`get_log_detail` takes an exact `log_id` and returns the entry's text,
-as it was stored:
+`get_log_detail` takes an exact `log_id`, the `#id` of a line, and
+returns the entry in full: the whole message, the stack trace as logged,
+and every field it was sent with — the logger (which code wrote the
+line), the thread, MDC and the rest. It is the last step after a
+failure, and it is also where to look whenever the question is where a
+line came from or what it carries beyond what the line shows. The answer
+is the entry's text, as it was stored:
 
 ```
 run r2 project shop started 2026-11-19 12:00:01 open
@@ -361,9 +373,9 @@ node and the service (`-` if absent). Then come the whole message, the
 whole stack trace, and one `key=value` line for every other field the
 entry was sent with, in the order received: nested objects are flattened
 with dots, a line break inside a string value is written `\n`, and a
-value that is not a string is written as JSON. MDC values and the trace
-id are among these lines; the project and the run are not, because the
-first line of the answer names them. An entry that is no longer held answers
+value that is not a string is written as JSON. The logger, the thread,
+MDC values and the trace id are among these lines; the project and the
+run are not, because the first line of the answer names them. An entry that is no longer held answers
 `error: #<id> has flowed out`; a `log_id` above the run's last one,
 `error: #<id> does not exist (last #<last>)`.
 
@@ -372,6 +384,10 @@ first line of the answer names them. An entry that is no longer held answers
 ```
 r1  2026-11-19 11:58:46  closed  auto  812 entries  last #1050  node-a,node-b  "label"
 ```
+
+A project's runs are named `r1`, `r2`, …, and its traps `t1`, `t2`, …;
+a number is not used again while the daemon runs, also when the project
+was released in between (below, under [Traps](#traps)).
 
 While the daemon holds no project, `list_runs` without `project_id`
 answers:
@@ -438,8 +454,17 @@ check_log_traps {"run_id": "r2"}
 A trap and what it caught are kept as long as its run is held, that is,
 until the project is released. There is no time limit and no tool to
 remove a trap. Traps do not keep a project held: a project that has held
-no entries for `empty_project_release` is released, its runs and traps
-with it.
+no entries for `empty_project_release` is released, its runs, traps and
+entries with it.
+
+What a release does not take is the project's last run number and last
+trap number. The daemon keeps them for every project name it has held,
+and a project created again under that name goes on from them: after
+`r3` its first run is `r4`, after `t13` its first trap is `t14`. A run
+or trap id written down earlier therefore never comes to name another
+run or trap. A project that had no run when it was released (one a trap
+created) still starts at `r1`. The numbers are lost only when the daemon
+stops: a daemon started again begins at `r1` and `t1`.
 
 A run has at most `traps.max_per_run` traps (default 32, at least 1);
 the traps waiting for the next run count towards it. Every entry that
@@ -471,10 +496,21 @@ logcreel skill install --repo <path of the LogCreel repository>
 
 `update` fetches the skill set into a local cache (it needs `git`);
 `install` copies it from the cache into `.claude/skills/`. The cache is
-kept per source, so every subcommand takes the same `--repo`. Without
-`--repo` the source is `https://github.com/sopranoworks/logcreel.git`;
-until that is published, `--repo` with the path of a local clone is how
-the set is fetched.
+kept per source, so every subcommand takes the same `--repo`.
+
+Without `--repo` the source is LogCreel's own repository on GitHub,
+`https://github.com/sopranoworks/logcreel.git`. The repository is there,
+but it is not yet offered for use: for now the skill is installed, as
+above, and updated with `--repo` and the path of the local repository:
+
+```sh
+logcreel skill update  --repo <path of the LogCreel repository>
+logcreel skill upgrade --repo <path of the LogCreel repository>
+```
+
+The local repository and the one on GitHub are different sources with
+different caches: a project's skill is kept up to date from the source
+it was installed from.
 
 ```
 logcreel skill update       [--repo URL-OR-PATH] [--ref REF]

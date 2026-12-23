@@ -246,9 +246,10 @@ func TestEmptyProjectReleased(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 
-	// The same connection delivers to it again: the project is created anew.
+	// The same connection delivers to it again: the project is created
+	// anew, and its run numbers go on from the released one's (§4.1).
 	s.send(ev("gone", "n", "INFO", "back"))
-	e.awaitLast("gone", "r1", 1)
+	e.awaitLast("gone", "r2", 1)
 	e.contains(e.call("grep_logs", M{"project_id": "gone"}), "  back")
 }
 

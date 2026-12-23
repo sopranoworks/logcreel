@@ -42,6 +42,10 @@ type Store struct {
 
 	mu       sync.RWMutex
 	projects map[string]*Project
+	// The last run number and trap number of every project that has
+	// been released: a project created again under that name goes on
+	// from them (§4.1). Kept until the daemon stops.
+	numbers map[string]numbers
 
 	total   atomic.Int64 // bytes of live entries, each counted once
 	evictMu sync.Mutex
@@ -60,6 +64,7 @@ func New(cfg *config.Config) *Store {
 		builtin:      newMapper(config.DefaultMapping()),
 		now:          time.Now,
 		projects:     map[string]*Project{},
+		numbers:      map[string]numbers{},
 		freeOSMemory: debug.FreeOSMemory,
 		freeMinBytes: 1 << 20,
 	}
@@ -70,6 +75,11 @@ func (s *Store) TotalBytes() int64 { return s.total.Load() }
 
 // MaxLineBytes is the largest line that is read whole (§4.5).
 func (s *Store) MaxLineBytes() int { return int(s.st.GeneralBucketBytes) }
+
+// numbers is what a release does not take from a project (§4.1): the
+// number of its last run of the automatic sequence and of its last
+// trap.
+type numbers struct{ run, trap int }
 
 // Project is one project: a general bucket, an error bucket, its runs
 // and its traps (§4.1).
@@ -83,7 +93,7 @@ type Project struct {
 	runs  []*Run // in start order
 	byID  map[string]*Run
 	cur   *Run // latest run of the automatic sequence
-	autoN int
+	autoN int  // number of that run; never reused, a release included (§5.2)
 
 	general  deque[*Entry]
 	genBytes int64
@@ -98,7 +108,7 @@ type Project struct {
 	// a run is held by that run (Run.traps); all are kept until the
 	// project is released (§8.6).
 	waiting []*trap
-	trapN   int // traps set so far; ids are never reused
+	trapN   int // number of the last trap set; never reused, a release included (§8.6)
 
 	conns map[*Conn]*membership
 }
@@ -278,12 +288,17 @@ func (s *Store) lockProject(name string, now time.Time) *Project {
 		if p == nil {
 			s.mu.Lock()
 			if p = s.projects[name]; p == nil {
+				// A name held before goes on from its last run and
+				// trap numbers (§4.1).
+				last := s.numbers[name]
 				p = &Project{
 					s:          s,
 					name:       strings.Clone(name),
 					byID:       map[string]*Run{},
 					conns:      map[*Conn]*membership{},
 					emptySince: now,
+					autoN:      last.run,
+					trapN:      last.trap,
 				}
 				s.projects[name] = p
 			}
@@ -582,7 +597,8 @@ func (s *Store) largeRelease(freed, before int64) bool {
 
 // Sweep applies the TTLs to every project and releases projects that have
 // held no entries for empty_project_release, their runs and traps with
-// them.
+// them; the last run and trap numbers of a released project are kept
+// (§4.1).
 func (s *Store) Sweep() {
 	now := s.now()
 	before := s.total.Load()
@@ -606,6 +622,9 @@ func (s *Store) Sweep() {
 		p.mu.Lock()
 		if p.empty() && !p.released && s.projects[p.name] == p {
 			p.released = true
+			// The runs, traps and entries go with the project; its
+			// last run and trap numbers stay (§4.1).
+			s.numbers[p.name] = numbers{run: p.autoN, trap: p.trapN}
 			delete(s.projects, p.name)
 			released = true
 		}

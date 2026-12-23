@@ -187,9 +187,10 @@ func TestEmptyProjectReleaseAndFreeOSMemory(t *testing.T) {
 		t.Errorf("FreeOSMemory called %d times after releasing a project, want 1", freed.Load())
 	}
 
-	// The open connection delivers again: a new project, starting at r1.
+	// The open connection delivers again: a new project, whose run
+	// numbers go on from the released one's (§4.1): r2 alone.
 	conn.Receive([]byte(line("p", "n", "INFO", "again")))
-	if runs, err := s.ListRuns("p"); err != nil || len(runs) != 1 || len(runs[0]) != 1 || runs[0][0].ID != "r1" || runs[0][0].LastID != 1 {
+	if runs, err := s.ListRuns("p"); err != nil || len(runs) != 1 || len(runs[0]) != 1 || runs[0][0].ID != "r2" || runs[0][0].LastID != 1 {
 		t.Errorf("after re-creation: %+v, %v", runs, err)
 	}
 

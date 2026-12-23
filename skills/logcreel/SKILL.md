@@ -19,6 +19,10 @@ server to get them. The LogCreel MCP server (usually
   their nodes; tools use the latest run unless given `run_id`.
 - Each line is `#id time LEVEL node  message`, with `! exception` and
   `<- root cause` when the entry has them.
+- Which code wrote a line (its logger), its thread, MDC and every other
+  field sent with it are not on the line: `get_log_detail` with
+  `log_id: <#id>` shows them. When you ask yourself where a line comes
+  from, look there before saying the logs do not show it.
 
 ## Starting the servers
 

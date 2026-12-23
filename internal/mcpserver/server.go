@@ -421,6 +421,7 @@ const Instructions = "LogCreel has already collected the logs of the JVM servers
 	"`grep_logs` with `output: count` gives a count per node. " +
 	"When a test or a request fails, look for what happened on the server side: `grep_logs` with `min_level: ERROR` (each line shows the exception and its root cause), " +
 	"then `get_surrounding_logs` around the `#id` you found, then `get_log_detail` for the whole entry and its stack trace. " +
+	"A line shows only its time, level, node and message: to know which code wrote it (its logger), its thread, or anything else sent with it, call `get_log_detail` with its `#id`; every field is there. " +
 	"If `list_runs` shows nothing for the processes you work on, they do not send here yet: the logcreel skill says how to add a sender beside their existing output."
 
 // The tool descriptions (§12.2).
@@ -431,7 +432,7 @@ const (
 	descCheckLogTraps      = "The traps of the current run, and those waiting for the next run, with what each has caught: the first matching line, or still waiting. `run_id` shows an earlier run's traps. Returns at once; call it whenever you want to know."
 	descGrepLogs           = "grep over the servers' logs of a run, every node. To check the system came up: `min_level: INFO`, a `pattern` from the startup message, `output: count` (a count per node). To find what went wrong when a test or request failed: `min_level: ERROR`; each line shows the exception and its root cause. `pattern` matches everything shown of an entry, stack trace and fields included."
 	descGetSurroundingLogs = "What happened just before and after an entry you found: `around` its `#id`, optionally on its node only (`nodes`)."
-	descGetLogDetail       = "One entry in full: the whole message, the stack trace as logged, and every field."
+	descGetLogDetail       = "One entry in full: the whole message, the stack trace as logged, and every field sent with it — the logger (which code wrote the line), the thread, MDC and the rest. Use it on a line's `#id` when you need to know where the line came from or what it carries beyond what the line shows."
 )
 
 // tools lists the seven tools. Each parameter description is one sentence
