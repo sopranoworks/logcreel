@@ -8,13 +8,14 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/sopranoworks/logcreel/internal/version"
 	"github.com/sopranoworks/skilldist"
 )
 
 // DefaultSkillsRepo is the default source of LogCreel's skill set: its
-// own repository, whose skills/ directory holds it (§13.1). Until it is
-// published, --repo with the local repository's path is how the set is
-// fetched.
+// own repository, whose skills/ directory holds it (§13.1), offered for
+// use from 1.0.0-rc1. --repo with a local repository's path is for
+// development.
 const DefaultSkillsRepo = "https://github.com/sopranoworks/logcreel.git"
 
 // skillSignature is the distributor identity in each skill's
@@ -90,6 +91,23 @@ func (t target) config() (skilldist.Config, error) {
 	return skilldistConfig(*t.runtime, *t.global, *t.repo)
 }
 
+// refUsage describes --ref for update and make-current.
+const refUsage = "branch or tag to sync (default: with the default source and a release build, the tag v<version> of this binary; with --repo, or for a devel build, the source's default branch)"
+
+// skillRef is the ref update and make-current sync (§13.1): --ref when
+// given; else, with the default source and a release version, the tag
+// v<version>, so that the skill installed is the one written for this
+// binary's tools; else "", the source's default branch.
+func skillRef(repo, ref, ver string) string {
+	if ref != "" {
+		return ref
+	}
+	if strings.TrimSpace(repo) == "" && version.IsRelease(ver) {
+		return "v" + ver
+	}
+	return ""
+}
+
 // skilldistConfig is the whole of what is LogCreel's own in the
 // distribution: the source, the cache name, the convention path and the
 // signature.
@@ -142,7 +160,7 @@ func skillsConventionDir(runtime string, global bool) (string, error) {
 func (c skillCmd) update(args []string) error {
 	fs := c.flags("update")
 	repo := fs.String("repo", "", "skills repository (URL or local path) to sync from (default: the project repo "+DefaultSkillsRepo+")")
-	ref := fs.String("ref", "", "branch or tag to sync (default: the remote's default branch)")
+	ref := fs.String("ref", "", refUsage)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -155,7 +173,7 @@ func (c skillCmd) update(args []string) error {
 		return err
 	}
 	fmt.Fprintf(c.stdout, "syncing skills from %s\n", cfg.Source)
-	res, err := cfg.Sync(*ref)
+	res, err := cfg.Sync(skillRef(*repo, *ref, version.String()))
 	if err != nil {
 		return err
 	}
@@ -308,7 +326,7 @@ func (c skillCmd) makeCurrent(args []string) error {
 	fs := c.flags("make-current")
 	t := targetFlags(fs, "operate on the user-level install location instead of the current working directory",
 		"skills repository to refresh from (default: the project repo)")
-	ref := fs.String("ref", "", "branch or tag to refresh (default: the remote's default branch)")
+	ref := fs.String("ref", "", refUsage)
 	force := fs.Bool("force", false, "refresh even if the cached commit already matches the remote")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -318,7 +336,7 @@ func (c skillCmd) makeCurrent(args []string) error {
 		return err
 	}
 	fmt.Fprintf(c.stdout, "making skills current from %s\n", cfg.Source)
-	rep, err := cfg.MakeCurrent(*ref, *force)
+	rep, err := cfg.MakeCurrent(skillRef(*t.repo, *ref, version.String()), *force)
 	if err != nil {
 		return err
 	}

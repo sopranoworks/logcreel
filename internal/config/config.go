@@ -40,6 +40,7 @@ type Config struct {
 	Storage  Storage  `yaml:"storage"`
 	Traps    Traps    `yaml:"traps"`
 	UsageLog UsageLog `yaml:"usage_log"`
+	Daemon   Daemon   `yaml:"daemon"`
 	Mapping  Mapping  `yaml:"json_mapping"`
 }
 
@@ -76,10 +77,18 @@ type UsageLog struct {
 }
 
 // usageLogEnabledByDefault is the default of usage_log.enabled (§11).
-// It is true until the first release, so that use during development is
-// recorded without anyone turning it on; it becomes false at the first
-// release, as part of that release.
+// It is true until 1.0.0, the rc versions included, so that use during
+// development and the rc period is recorded without anyone turning it
+// on; it becomes false at 1.0.0, as part of that release.
 const usageLogEnabledByDefault = true
+
+// Daemon holds the files of `logcreel start --daemon` and `logcreel
+// stop` (§14.1); a daemon in the foreground uses neither. A leading ~ is
+// the home directory, as in usage_log.path.
+type Daemon struct {
+	PidFile string `yaml:"pid_file"` // one line: <pid> <MCP URL> <TCP address>
+	LogFile string `yaml:"log_file"` // the detached daemon's standard output and error, appended
+}
 
 // Mapping lists, per field, the JSON keys tried in order.
 type Mapping struct {
@@ -140,6 +149,10 @@ func Default() *Config {
 			Enabled:  usageLogEnabledByDefault,
 			Path:     "~/.local/state/logcreel/usage.jsonl",
 			MaxBytes: 10 << 20,
+		},
+		Daemon: Daemon{
+			PidFile: "~/.local/state/logcreel/logcreel.pid",
+			LogFile: "~/.local/state/logcreel/logcreel.log",
 		},
 		Mapping: DefaultMapping(),
 	}

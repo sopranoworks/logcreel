@@ -1,0 +1,45 @@
+# LogCreel's configuration for the system service (specification §14.2):
+# the defaults of §3, with the usage log in the service's state directory.
+# Both listeners are on loopback, which every user of the machine shares.
+
+server:
+  tcp_listen_addr: "127.0.0.1:9514"
+  mcp_http_addr: "127.0.0.1:9515"
+  mcp_endpoint: "/mcp"
+
+storage:
+  general_bucket_bytes: 67108864      # per project, all levels (64 MiB)
+  error_bucket_bytes: 16777216        # per project, WARN and above + context (16 MiB)
+  global_limit_bytes: 536870912       # whole daemon (512 MiB)
+  general_ttl: "1h"                   # per entry, from arrival
+  error_ttl: "6h"                     # per error entry, from arrival
+  empty_project_release: "30m"        # an empty project is released after this
+  context_before: 30                  # entries kept before each error, same node
+  context_after: 5                    # entries kept after each error, same node
+
+traps:
+  max_per_run: 32                     # traps on one run (revision 12)
+
+usage_log:
+  enabled: true                                  # default true until 1.0.0 (the rc versions included), false from 1.0.0
+  path: "/var/lib/logcreel/usage.jsonl"
+  max_bytes: 10485760                            # rotate past this size (10 MiB)
+
+daemon:                                          # only for --daemon and stop (§14.1)
+  pid_file: "~/.local/state/logcreel/logcreel.pid"
+  log_file: "~/.local/state/logcreel/logcreel.log"
+
+json_mapping:
+  timestamp:     ["@timestamp", "timestamp", "time"]
+  level:         ["log.level", "level", "severity"]
+  message:       ["message", "msg"]
+  logger:        ["log.logger", "logger", "loggerName", "logger_name"]
+  thread:        ["process.thread.name", "thread", "threadName", "thread_name"]
+  service_name:  ["service.name", "serviceName", "app"]
+  project_id:    ["logcreel.project", "projectId", "project.id"]
+  node_id:       ["logcreel.node", "nodeId", "node.id"]
+  run_id:        ["logcreel.run", "runId", "run.id"]
+  trace_id:      ["trace.id", "traceId", "correlationId"]
+  error_type:    ["error.type", "exception.class"]
+  error_message: ["error.message", "exception.message"]
+  stack_trace:   ["error.stack_trace", "stackTrace", "exception.stacktrace", "stack_trace"]

@@ -1,0 +1,6 @@
+# Not part of the image's build: the packages' output, and files that are
+# not the repository's.
+dist/
+.claude/
+.gemini/
+_to_delete/

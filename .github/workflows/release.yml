@@ -1,0 +1,37 @@
+# The release artifacts (specification §14.5): when a tag v* is pushed,
+# scripts/package.sh builds them with the tag's version, and they are
+# attached to that tag's GitHub Release. Nothing else is pushed, tagged or
+# published; whether and when a tag is pushed is the operator's.
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the packages
+        run: sh scripts/package.sh "${GITHUB_REF_NAME#v}"
+
+      - name: Attach them to the tag's release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          v="${tag#v}"
+          set -- "dist/logcreel_${v}_amd64.deb" "dist/logcreel_${v}_arm64.deb" \
+            "dist/logcreel_${v}_darwin-amd64.tar.gz" "dist/logcreel_${v}_darwin-arm64.tar.gz" \
+            dist/SHA256SUMS
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "$@" --clobber
+          else
+            gh release create "$tag" --verify-tag --title "$tag" "$@"
+          fi

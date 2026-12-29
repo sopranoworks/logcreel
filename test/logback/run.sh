@@ -52,7 +52,7 @@ docker exec "$daemon" go version
 docker exec "$daemon" go build -o /tmp/logcreel .
 docker exec "$daemon" sh -c 'printf "usage_log:\n  path: \"/tmp/logcreel-state/usage.jsonl\"\n" >/tmp/logcreel.yaml'
 docker exec "$daemon" cat /tmp/logcreel.yaml
-docker exec -d "$daemon" sh -c '/tmp/logcreel --config /tmp/logcreel.yaml >/tmp/logcreel.log 2>&1'
+docker exec -d "$daemon" sh -c '/tmp/logcreel start --config /tmp/logcreel.yaml >/tmp/logcreel.log 2>&1'
 docker exec "$daemon" sh -c '
     for i in $(seq 100); do
         grep -q "receiving logs" /tmp/logcreel.log 2>/dev/null && exit 0

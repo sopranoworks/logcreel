@@ -24,6 +24,7 @@ func TestDefaultsWithNoFile(t *testing.T) {
 		},
 		Traps:    Traps{MaxPerRun: 32},
 		UsageLog: UsageLog{Enabled: true, Path: "~/.local/state/logcreel/usage.jsonl", MaxBytes: 10485760},
+		Daemon:   Daemon{PidFile: "~/.local/state/logcreel/logcreel.pid", LogFile: "~/.local/state/logcreel/logcreel.log"},
 		Mapping: Mapping{
 			Timestamp:    []string{"@timestamp", "timestamp", "time"},
 			Level:        []string{"log.level", "level", "severity"},
@@ -91,9 +92,13 @@ traps:
   max_per_run: 32                     # traps on one run (revision 12)
 
 usage_log:
-  enabled: true                                  # default true until the first release, false after
+  enabled: true                                  # default true until 1.0.0 (the rc versions included), false from 1.0.0
   path: "~/.local/state/logcreel/usage.jsonl"
   max_bytes: 10485760                            # rotate past this size (10 MiB)
+
+daemon:                                          # only for --daemon and stop (§14.1)
+  pid_file: "~/.local/state/logcreel/logcreel.pid"
+  log_file: "~/.local/state/logcreel/logcreel.log"
 
 json_mapping:
   timestamp:     ["@timestamp", "timestamp", "time"]
@@ -355,5 +360,35 @@ func TestLoadRefusesEnabledUsageLogWithoutPath(t *testing.T) {
 	}
 	if want := (UsageLog{Enabled: false, Path: "", MaxBytes: 10485760}); cfg.UsageLog != want {
 		t.Errorf("usage_log = %+v, want %+v", cfg.UsageLog, want)
+	}
+}
+
+// §3: the daemon keys of --daemon and stop (§14.1). A file may set
+// either; one it leaves out keeps its default.
+func TestLoadDaemon(t *testing.T) {
+	for name, c := range map[string]struct {
+		content string
+		want    Daemon
+	}{
+		"no section":    {"", Daemon{PidFile: "~/.local/state/logcreel/logcreel.pid", LogFile: "~/.local/state/logcreel/logcreel.log"}},
+		"empty section": {"daemon:\n", Daemon{PidFile: "~/.local/state/logcreel/logcreel.pid", LogFile: "~/.local/state/logcreel/logcreel.log"}},
+		"both":          {"daemon:\n  pid_file: \"/run/me/l.pid\"\n  log_file: \"~/l.log\"\n", Daemon{PidFile: "/run/me/l.pid", LogFile: "~/l.log"}},
+		"only pid_file": {"daemon:\n  pid_file: \"/run/me/l.pid\"\n", Daemon{PidFile: "/run/me/l.pid", LogFile: "~/.local/state/logcreel/logcreel.log"}},
+		"only log_file": {"daemon:\n  log_file: \"/var/tmp/l.log\"\n", Daemon{PidFile: "~/.local/state/logcreel/logcreel.pid", LogFile: "/var/tmp/l.log"}},
+	} {
+		cfg, err := Load(write(t, c.content))
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+		} else if cfg.Daemon != c.want {
+			t.Errorf("%s: daemon = %+v, want %+v", name, cfg.Daemon, c.want)
+		}
+	}
+}
+
+// §3: an unknown key under daemon is refused, and the error names it.
+func TestUnknownDaemonKeyIsRefused(t *testing.T) {
+	_, err := Load(write(t, "daemon:\n  pid_file: \"/run/me/l.pid\"\n  pidfile: \"/run/me/x.pid\"\n"))
+	if err == nil || !strings.Contains(err.Error(), "pidfile") {
+		t.Errorf("error = %v, want one naming pidfile", err)
 	}
 }

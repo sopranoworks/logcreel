@@ -1,0 +1,19 @@
+# LogCreel with Docker Compose (specification §14.4):
+#
+#   docker compose up -d
+#
+# The ports are published on the host's loopback only. LOGCREEL_TCP_PORT
+# and LOGCREEL_MCP_PORT move the host side when 9514 or 9515 is taken, as
+# by a LogCreel already running on the host.
+services:
+  logcreel:
+    build: .
+    ports:
+      - "127.0.0.1:${LOGCREEL_TCP_PORT:-9514}:9514"
+      - "127.0.0.1:${LOGCREEL_MCP_PORT:-9515}:9515"
+    volumes:
+      - logcreel-state:/var/lib/logcreel
+    restart: unless-stopped
+
+volumes:
+  logcreel-state:

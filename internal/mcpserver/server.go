@@ -19,10 +19,8 @@ import (
 
 	"github.com/sopranoworks/logcreel/internal/store"
 	"github.com/sopranoworks/logcreel/internal/usagelog"
+	"github.com/sopranoworks/logcreel/internal/version"
 )
-
-// Version is reported to MCP clients.
-const Version = "0.0.0"
 
 type server struct {
 	st    *store.Store
@@ -30,11 +28,12 @@ type server struct {
 }
 
 // NewHandler returns the Streamable HTTP handler for the MCP endpoint.
-// A client is given Instructions when it connects (§12.1).
+// A client is given Instructions when it connects (§12.1), and the
+// version of the binary (§2) as the server's version.
 // Every tool call is recorded in usage, which may be nil (§11).
 func NewHandler(st *store.Store, usage *usagelog.Log) http.Handler {
 	s := &server{st: st, usage: usage}
-	srv := mcp.NewServer(&mcp.Implementation{Name: "logcreel", Version: Version}, &mcp.ServerOptions{Instructions: Instructions})
+	srv := mcp.NewServer(&mcp.Implementation{Name: "logcreel", Version: version.String()}, &mcp.ServerOptions{Instructions: Instructions})
 	for _, t := range s.tools() {
 		srv.AddTool(&mcp.Tool{Name: t.name, Description: t.desc, InputSchema: t.schema}, s.wrap(t.name, t.run))
 	}

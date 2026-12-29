@@ -1,0 +1,14 @@
+[Unit]
+Description=LogCreel: logs of JVM servers for AI agents over MCP
+After=network.target
+
+[Service]
+Type=simple
+User=logcreel
+Group=logcreel
+ExecStart=/usr/bin/logcreel start --config /etc/logcreel/config.yaml
+Restart=on-failure
+StateDirectory=logcreel
+
+[Install]
+WantedBy=multi-user.target

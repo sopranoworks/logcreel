@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -35,7 +36,8 @@ func writeConfig(t *testing.T, endpoint string) string {
 	return path
 }
 
-// launch runs the daemon as main does and returns it once it is serving.
+// launch runs `logcreel start` with args as main does and returns the
+// daemon once it is serving.
 func launch(t *testing.T, args []string, env map[string]string) *daemon.Daemon {
 	t.Helper()
 	stop := make(chan os.Signal, 1)
@@ -43,7 +45,7 @@ func launch(t *testing.T, args []string, env map[string]string) *daemon.Daemon {
 	exit := make(chan int, 1)
 	var stderr bytes.Buffer
 	go func() {
-		exit <- run(args, func(k string) string { return env[k] }, &stderr, stop, started)
+		exit <- run(append([]string{"start"}, args...), func(k string) string { return env[k] }, io.Discard, &stderr, stop, started)
 	}()
 	t.Cleanup(func() {
 		stop <- os.Interrupt
@@ -155,7 +157,7 @@ func TestBadConfigurationExits(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	os.WriteFile(path, []byte("server:\n  mcp_endpoint: \"mcp\"\n"), 0o600)
 	var stderr bytes.Buffer
-	if code := run([]string{"--config", path}, func(string) string { return "" }, &stderr, nil, nil); code != 1 {
+	if code := run([]string{"start", "--config", path}, func(string) string { return "" }, io.Discard, &stderr, nil, nil); code != 1 {
 		t.Errorf("exit code %d, want 1", code)
 	}
 	if !strings.Contains(stderr.String(), "must begin with /") {
@@ -179,7 +181,7 @@ func startWith(t *testing.T, tcpAddr, mcpAddr string) (*daemon.Daemon, string) {
 	exit := make(chan int, 1)
 	var stderr bytes.Buffer
 	go func() {
-		exit <- run([]string{"--config", path}, func(string) string { return "" }, &stderr, stop, started)
+		exit <- run([]string{"start", "--config", path}, func(string) string { return "" }, io.Discard, &stderr, stop, started)
 	}()
 	select {
 	case d := <-started:

@@ -31,11 +31,14 @@ and its traps from `t1`.
 
 ## Run it
 
-Go 1.26.2 or later.
+LogCreel comes as a `.deb` for Linux, as a `tar.gz` for macOS, and as a
+Dockerfile with a compose file (below, from [Linux: a system
+service](#linux-a-system-service)). From the source, with Go 1.26.2 or
+later:
 
 ```sh
 go build -o logcreel .
-./logcreel
+./logcreel start
 ```
 
 ```
@@ -48,8 +51,198 @@ logcreel: config /home/me/.config/logcreel/config.yaml; receiving logs on 127.0.
 | MCP | Streamable HTTP, `http://127.0.0.1:9515/mcp` |
 
 Both listeners bind to loopback by default, the usual case: LogCreel and
-the JVMs on one development machine. Stop the daemon with Ctrl-C or
-`SIGTERM`.
+the JVMs on one development machine.
+
+### The commands
+
+```
+logcreel start [--config PATH] [--daemon]
+logcreel stop  [--config PATH]
+logcreel version
+logcreel skill …
+logcreel help | -h | --help
+```
+
+`logcreel` alone prints this usage, with a line on what each command
+does, on standard error and exits 2; `help`, `-h` and `--help` print it
+on standard output and exit 0. An unknown command is refused with
+`logcreel: unknown command "<x>"` and the usage, exit 2. Nothing starts
+a daemon but `start`.
+
+- `logcreel start` runs the daemon in the foreground: it prints the
+  startup line above on standard error and runs until Ctrl-C or
+  `SIGTERM`. This is how systemd, launchd and Docker run it (below).
+- `logcreel start --daemon` (Linux and macOS) runs it detached. It starts
+  `logcreel start` again as a child in a new session, with its standard
+  output and error appended to `daemon.log_file`, waits until the child
+  is listening, writes the pid file `daemon.pid_file` and prints the
+  child's startup line, then exits 0 while the daemon goes on. The pid
+  file is one line, `<pid> <MCP URL> <TCP address>`, with the addresses
+  as actually bound. If a daemon started this way is already running, it
+  is refused: `logcreel: already running (pid <n>, MCP at <url>)`, exit
+  1. If the child exits first, or does not listen within 10 seconds,
+  `start --daemon` prints `logcreel: the daemon did not start; its log:
+  <daemon.log_file>` and the last lines the child wrote there (at most
+  20), exits 1 and leaves no pid file.
+- `logcreel stop` (Linux and macOS) ends the daemon that `start --daemon`
+  started, the one its pid file names: `SIGTERM`, then `logcreel:
+  stopped (pid <n>)` once it has exited, exit 0. With no pid file it
+  answers `logcreel: no daemon started with --daemon (no pid file at
+  <path>)`, exit 1. A pid file whose process is gone, or whose MCP URL
+  does not answer (a pid taken again by another process), is stale:
+  `stop` removes it and answers `logcreel: not running (stale pid file
+  <path> removed)`, exit 1, and `start --daemon` replaces it. If the
+  daemon has not exited within 10 seconds, `stop` says so, exit 1, and
+  sends nothing stronger. A daemon in the foreground is ended by its
+  signal, a service by its service manager.
+- `logcreel version` prints the version.
+- `logcreel skill …` installs LogCreel's skill ([Install the
+  skill](#install-the-skill)).
+
+`start --daemon` and `stop` read the same configuration as the daemon
+(`--config`, `LOGCREEL_CONFIG`, the default path), so a `stop` given the
+same `--config` finds the daemon its `start --daemon` started.
+
+### The version
+
+The version is built into the binary. The packages are built with it
+(`1.0.0-rc1` is the first); a `go install
+github.com/sopranoworks/logcreel@v1.0.0-rc1` takes it from the module;
+any other build, such as `go build` from a checkout, is `devel`.
+`logcreel version` prints it, and MCP clients are given it as the
+server's version.
+
+## Linux: a system service
+
+On Ubuntu 22.04 and 24.04 (amd64 or arm64), the `.deb` makes LogCreel
+the machine's: a system service, started at boot, used by every user and
+by headless and sandboxed processes that have no user session.
+
+```sh
+sudo dpkg -i logcreel_1.0.0-rc1_amd64.deb
+```
+
+It installs:
+
+- `/usr/bin/logcreel`;
+- `/etc/logcreel/config.yaml`, a conffile (changes made to it are kept
+  across upgrades): the defaults below, with the usage log at
+  `/var/lib/logcreel/usage.jsonl`; both listeners are on loopback;
+- `/usr/lib/systemd/system/logcreel.service`, which runs `logcreel start
+  --config /etc/logcreel/config.yaml` as the user `logcreel`, restarts it
+  if it fails, and keeps its state in `/var/lib/logcreel`.
+
+On install the package creates the system user and group `logcreel` (no
+login shell, no home) and enables and starts the service; an upgrade
+restarts it; removal stops and disables it. A purge leaves the user and
+group, which may own files.
+
+Every user of the machine reaches it at `127.0.0.1:9514` and
+`http://127.0.0.1:9515/mcp`: loopback is the machine's, not a user's.
+What one user's processes send, any user can read, since LogCreel has no
+authentication; projects are kept apart by name only. Each user
+installs the skill into their own repositories with `logcreel skill …`.
+
+Without systemd (a container, a sandbox) the package installs all the
+same, and LogCreel is run with `logcreel start`, in the foreground or
+with `--daemon`.
+
+## macOS: a LaunchAgent
+
+On macOS LogCreel runs as a LaunchAgent of your user: started when you
+log in, started again if it exits, with your configuration
+(`~/.config/logcreel/config.yaml`; without one, the defaults). Its
+output goes to `~/Library/Logs/logcreel.log`. The `tar.gz` for your Mac
+(`darwin-arm64` for Apple silicon, `darwin-amd64` for Intel) holds
+`logcreel`, `com.sopranoworks.logcreel.plist` and `INSTALL.md`, which
+says:
+
+In the directory the archive was unpacked into:
+
+```sh
+sudo mkdir -p /usr/local/bin
+sudo cp logcreel /usr/local/bin/
+sed "s|__HOME__|$HOME|g" com.sopranoworks.logcreel.plist > ~/Library/LaunchAgents/com.sopranoworks.logcreel.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.sopranoworks.logcreel.plist
+```
+
+To stop it:
+
+```sh
+launchctl bootout gui/$(id -u)/com.sopranoworks.logcreel
+```
+
+It starts again at your next login while the plist is in
+`~/Library/LaunchAgents/`; move the plist out of there to keep it
+stopped.
+
+## Docker
+
+The repository has a `Dockerfile` and a `compose.yaml`; no image is
+published. From the repository:
+
+```sh
+docker compose up -d
+```
+
+The ports are published on the host's loopback only. Agents on the host
+use `http://127.0.0.1:9515/mcp`; JVMs on the host send to
+`127.0.0.1:9514`, and JVMs in containers on the same compose network to
+`logcreel:9514`. When 9514 or 9515 is taken on the host, as by a
+LogCreel already running there, `LOGCREEL_TCP_PORT` and
+`LOGCREEL_MCP_PORT` move the host side:
+
+```sh
+LOGCREEL_TCP_PORT=19514 LOGCREEL_MCP_PORT=19515 docker compose up -d
+```
+
+In the container LogCreel listens on `0.0.0.0` (its warning about that
+on standard error is expected) and runs as a non-root user. Its
+configuration is `/etc/logcreel/config.yaml`, the defaults below with
+both listeners on `0.0.0.0` and the usage log in the volume
+`/var/lib/logcreel`. To use a configuration of your own, mount it over
+that file, for example in a `compose.override.yaml`:
+
+```yaml
+services:
+  logcreel:
+    volumes:
+      - ./my-logcreel.yaml:/etc/logcreel/config.yaml:ro
+```
+
+The image's binary reports the version `devel` unless one is given when
+it is built:
+
+```sh
+docker compose build --build-arg VERSION=1.0.0-rc1
+```
+
+## Release artifacts
+
+The packages are built by one script, given the version:
+
+```sh
+sh scripts/package.sh 1.0.0-rc1
+```
+
+It needs only Docker: the binaries are built with `CGO_ENABLED=0` and
+the version set, in the `golang` image, and the `.deb` with nfpm from its
+image. It writes into `dist/`, which git does not track:
+
+```
+dist/logcreel_1.0.0-rc1_amd64.deb
+dist/logcreel_1.0.0-rc1_arm64.deb
+dist/logcreel_1.0.0-rc1_darwin-amd64.tar.gz
+dist/logcreel_1.0.0-rc1_darwin-arm64.tar.gz
+dist/SHA256SUMS
+```
+
+A GitHub Actions workflow (`.github/workflows/release.yml`), run when a
+tag `v*` is pushed, runs the same script with the tag's version (the tag
+without its `v`) and attaches these five files to that tag's GitHub
+Release. It pushes, tags and publishes nothing else. The same command
+run locally builds the same files, so they can be checked before a tag
+exists.
 
 ## Configuration
 
@@ -81,9 +274,13 @@ traps:
   max_per_run: 32                     # traps on one run
 
 usage_log:
-  enabled: true                                  # default true until the first release, false after
+  enabled: true                                  # default true until 1.0.0 (the rc versions included), false from 1.0.0
   path: "~/.local/state/logcreel/usage.jsonl"
   max_bytes: 10485760                            # rotate past this size (10 MiB)
+
+daemon:                                          # only for --daemon and stop
+  pid_file: "~/.local/state/logcreel/logcreel.pid"
+  log_file: "~/.local/state/logcreel/logcreel.log"
 
 json_mapping:
   timestamp:     ["@timestamp", "timestamp", "time"]
@@ -100,6 +297,11 @@ json_mapping:
   error_message: ["error.message", "exception.message"]
   stack_trace:   ["error.stack_trace", "stackTrace", "exception.stacktrace", "stack_trace"]
 ```
+
+`daemon` names the pid file and the log file of `start --daemon` and
+`stop` ([The commands](#the-commands)); a leading `~` is the home
+directory, as in `usage_log.path`. A daemon in the foreground uses
+neither.
 
 `tcp_listen_addr` and `mcp_http_addr` may be any address, for processes
 LogCreel cannot run beside: on a machine with few resources, in
@@ -486,31 +688,37 @@ tool to reach for when, and, where a process does not send to LogCreel
 yet, how to add a sender; the sender files above are in its `senders/`
 directory. `logcreel skill …` installs it into a target
 repository — the one whose JVM servers send their logs to LogCreel — in
-the same way `shoka-cli skill` distributes Shoka's skills. From that
-repository:
+the same way `shoka-cli skill` distributes Shoka's skills. The packages
+do not install it: each user installs it into their own repositories.
+From that repository:
+
+```sh
+logcreel skill update
+logcreel skill install
+```
+
+`update` fetches the skill set into a local cache; `install` copies it
+from the cache into `.claude/skills/`. Without `--repo` the source is
+LogCreel's own repository on GitHub,
+`https://github.com/sopranoworks/logcreel.git`, so `update` needs `git`
+and the network. It fetches the tag of the binary's own version,
+`v<version>` (`v1.0.0-rc1` for `1.0.0-rc1`), so that the skill installed
+is the one written for that binary's tools.
+
+`--repo` with the path of a local LogCreel repository is for
+development. With `--repo`, or with a `devel` build, `update` fetches
+the source's default branch. `--ref` names a branch or tag, and always
+wins.
 
 ```sh
 logcreel skill update  --repo <path of the LogCreel repository>
 logcreel skill install --repo <path of the LogCreel repository>
 ```
 
-`update` fetches the skill set into a local cache (it needs `git`);
-`install` copies it from the cache into `.claude/skills/`. The cache is
-kept per source, so every subcommand takes the same `--repo`.
-
-Without `--repo` the source is LogCreel's own repository on GitHub,
-`https://github.com/sopranoworks/logcreel.git`. The repository is there,
-but it is not yet offered for use: for now the skill is installed, as
-above, and updated with `--repo` and the path of the local repository:
-
-```sh
-logcreel skill update  --repo <path of the LogCreel repository>
-logcreel skill upgrade --repo <path of the LogCreel repository>
-```
-
-The local repository and the one on GitHub are different sources with
-different caches: a project's skill is kept up to date from the source
-it was installed from.
+The cache is kept per source, so every subcommand takes the same
+`--repo`. The local repository and the one on GitHub are different
+sources with different caches: a project's skill is kept up to date
+from the source it was installed from.
 
 ```
 logcreel skill update       [--repo URL-OR-PATH] [--ref REF]
@@ -536,17 +744,16 @@ In the target repository the installed skill is agent material and is
 not committed. The agent also needs the MCP server registered, as
 above.
 
-`logcreel` with no subcommand runs the daemon.
-
 ## Usage log
 
 Every tool call is recorded, so that how agents use the tools can be
 read afterwards. The log is for the operator: no tool reads it, and it
 changes nothing an agent sees.
 
-It is an option, `usage_log.enabled`. Until the first release its
-default is `true`, so that use during development is recorded without
-anyone turning it on; from the first release the default is `false`.
+It is an option, `usage_log.enabled`. Until `1.0.0`, the rc versions
+included, its default is `true`, so that use during development and the
+rc period is recorded without anyone turning it on; from `1.0.0` the
+default is `false`.
 
 When enabled, it is written to `~/.local/state/logcreel/usage.jsonl`
 (`usage_log.path`, which must not be empty; `~` is the home directory,
@@ -589,14 +796,28 @@ go vet ./...
 go test -race ./...
 sh test/log4j2/run.sh    # a real Log4j2 JVM sending to LogCreel, in Docker
 sh test/logback/run.sh   # a real Logback JVM sending to LogCreel, in Docker
+sh test/package/run.sh <scratch directory>   # the release packages
+sh test/docker/run.sh    # the Dockerfile and compose.yaml
 ```
 
-The last two need Docker. Each builds and runs LogCreel in one container
-and real JVMs in another: Log4j2 using the files in
-`skills/logcreel/senders/log4j2/` unchanged, Logback using
-`logstash-logback-encoder` and the sample
+The last four need Docker. The two JVM tests each build and run
+LogCreel (`logcreel start`) in one container and real JVMs in another:
+Log4j2 using the files in `skills/logcreel/senders/log4j2/` unchanged,
+Logback using `logstash-logback-encoder` and the sample
 `skills/logcreel/senders/logback/logback.xml` unchanged. Both containers
 are removed when it ends.
+
+`test/package/run.sh` runs `scripts/package.sh 1.0.0-rc1`, checks each
+`.deb`'s files and control data, installs the amd64 one in Ubuntu 24.04
+and 22.04 containers and runs it there as the user `logcreel`, checks
+the unit with `systemd-analyze verify`, removes and purges the package;
+on macOS it unpacks the two archives into the scratch directory given
+and checks them (nothing is loaded into launchd); and it verifies
+`SHA256SUMS`. `test/docker/run.sh` brings LogCreel up with `docker
+compose` under a project name of its own, on free host ports, sends a
+line and reads it back over MCP, and takes everything down with `docker
+compose down -v`; the image it built is left. Every container the
+scripts start is removed when they end.
 
 ## Throughput
 
