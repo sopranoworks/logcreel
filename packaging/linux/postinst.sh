@@ -19,7 +19,8 @@ configure)
         useradd --system --gid logcreel --no-create-home --home-dir /nonexistent \
             --shell /usr/sbin/nologin --comment LogCreel logcreel
     fi
-    # The state directory of the usage log. Under systemd,
+    # The state directory of the usage log and of the pid and log files of
+    # `logcreel start --daemon` (/etc/logcreel/config.yaml). Under systemd,
     # StateDirectory=logcreel makes it as well; without systemd it is
     # made here, so that `logcreel start` run as logcreel can write it.
     install -d -o logcreel -g logcreel -m 0755 /var/lib/logcreel

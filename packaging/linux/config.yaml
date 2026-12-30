@@ -1,5 +1,6 @@
 # LogCreel's configuration for the system service (specification §14.2):
-# the defaults of §3, with the usage log in the service's state directory.
+# the defaults of §3, with the usage log and the files of start --daemon
+# in the service's state directory.
 # Both listeners are on loopback, which every user of the machine shares.
 
 server:
@@ -25,9 +26,9 @@ usage_log:
   path: "/var/lib/logcreel/usage.jsonl"
   max_bytes: 10485760                            # rotate past this size (10 MiB)
 
-daemon:                                          # only for --daemon and stop (§14.1)
-  pid_file: "~/.local/state/logcreel/logcreel.pid"
-  log_file: "~/.local/state/logcreel/logcreel.log"
+daemon:                                          # only for --daemon and stop (§14.1); the user logcreel has no home
+  pid_file: "/var/lib/logcreel/logcreel.pid"
+  log_file: "/var/lib/logcreel/logcreel.log"
 
 json_mapping:
   timestamp:     ["@timestamp", "timestamp", "time"]

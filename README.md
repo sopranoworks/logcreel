@@ -127,13 +127,21 @@ It installs:
 - `/usr/bin/logcreel`;
 - `/etc/logcreel/config.yaml`, a conffile (changes made to it are kept
   across upgrades): the defaults below, with the usage log at
-  `/var/lib/logcreel/usage.jsonl`; both listeners are on loopback;
+  `/var/lib/logcreel/usage.jsonl` and the pid and log files of `start
+  --daemon` at `/var/lib/logcreel/logcreel.pid` and `.log` (the user
+  `logcreel` has no home); both listeners are on loopback;
 - `/usr/lib/systemd/system/logcreel.service`, which runs `logcreel start
   --config /etc/logcreel/config.yaml` as the user `logcreel`, restarts it
   if it fails, and keeps its state in `/var/lib/logcreel`.
 
+The package's own version, as dpkg sees it, writes the pre-release with
+`~`: `1.0.0~rc1` for `1.0.0-rc1`, so that dpkg orders it before `1.0.0`
+and the release replaces the rc on upgrade. The file name and the
+binary's version keep `1.0.0-rc1`.
+
 On install the package creates the system user and group `logcreel` (no
-login shell, no home) and enables and starts the service; an upgrade
+login shell, no home) and the directory `/var/lib/logcreel` owned by it,
+and enables and starts the service; an upgrade
 restarts it; removal stops and disables it. A purge leaves the user and
 group, which may own files.
 
@@ -240,7 +248,12 @@ dist/SHA256SUMS
 A GitHub Actions workflow (`.github/workflows/release.yml`), run when a
 tag `v*` is pushed, runs the same script with the tag's version (the tag
 without its `v`) and attaches these five files to that tag's GitHub
-Release. It pushes, tags and publishes nothing else. The same command
+Release. If the tag has no Release, it creates one titled the tag, a
+pre-release when the version has a pre-release part (`1.0.0-rc1`), so
+that GitHub does not show an rc as the latest release. If the Release
+exists, the files are added to it; a file of the same name already
+attached is never replaced: the workflow fails, naming it, before
+uploading any. It pushes, tags and publishes nothing else. The same command
 run locally builds the same files, so they can be checked before a tag
 exists.
 
@@ -808,14 +821,18 @@ Logback using `logstash-logback-encoder` and the sample
 are removed when it ends.
 
 `test/package/run.sh` runs `scripts/package.sh 1.0.0-rc1`, checks each
-`.deb`'s files and control data, installs the amd64 one in Ubuntu 24.04
-and 22.04 containers and runs it there as the user `logcreel`, checks
+`.deb`'s files and control data (the control version `1.0.0~rc1`, which
+dpkg orders before `1.0.0`), installs the amd64 one in Ubuntu 24.04
+and 22.04 containers and runs it there as the user `logcreel`, in the
+foreground and with `start --daemon` and `stop`, checks
 the unit with `systemd-analyze verify`, removes and purges the package;
 on macOS it unpacks the two archives into the scratch directory given
 and checks them (nothing is loaded into launchd); and it verifies
 `SHA256SUMS`. `test/docker/run.sh` brings LogCreel up with `docker
 compose` under a project name of its own, on free host ports, sends a
-line and reads it back over MCP, and takes everything down with `docker
+line and reads it back over MCP (from a container that reaches the host's
+loopback at `host.docker.internal` on Docker Desktop, from the host's
+network on Docker Engine on Linux), and takes everything down with `docker
 compose down -v`; the image it built is left. Every container the
 scripts start is removed when they end.
 

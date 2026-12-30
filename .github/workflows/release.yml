@@ -21,6 +21,12 @@ jobs:
       - name: Build the packages
         run: sh scripts/package.sh "${GITHUB_REF_NAME#v}"
 
+      # If the tag has no Release, it is created, titled the tag, and
+      # marked a pre-release when the version has a pre-release part
+      # (1.0.0-rc1), so that GitHub does not show it as the latest. If it
+      # has one, the files are added to it; an attached file is never
+      # replaced (no --clobber, which deletes it): when one of the same
+      # name is attached, the step fails naming it, before uploading any.
       - name: Attach them to the tag's release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -31,7 +37,23 @@ jobs:
             "dist/logcreel_${v}_darwin-amd64.tar.gz" "dist/logcreel_${v}_darwin-arm64.tar.gz" \
             dist/SHA256SUMS
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" "$@" --clobber
+            attached=$(gh release view "$tag" --json assets --jq '.assets[].name')
+            clash=""
+            for f in "$@"; do
+              name=$(basename "$f")
+              if printf '%s\n' "$attached" | grep -Fqx -- "$name"; then
+                clash="$clash $name"
+              fi
+            done
+            if [ -n "$clash" ]; then
+              echo "::error::the release $tag already has these files attached:$clash; an attached file is never replaced" >&2
+              exit 1
+            fi
+            gh release upload "$tag" "$@"
           else
-            gh release create "$tag" --verify-tag --title "$tag" "$@"
+            case "$v" in
+              *-*) prerelease=--prerelease ;;
+              *) prerelease= ;;
+            esac
+            gh release create "$tag" --verify-tag --title "$tag" $prerelease "$@"
           fi

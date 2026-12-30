@@ -2,7 +2,8 @@
 # Builds LogCreel's release artifacts (specification §14.5) into dist/,
 # which git does not track:
 #
-#   dist/logcreel_<version>_amd64.deb            (§14.2)
+#   dist/logcreel_<version>_amd64.deb            (§14.2; control version
+#                                                with ~, see below)
 #   dist/logcreel_<version>_arm64.deb
 #   dist/logcreel_<version>_darwin-amd64.tar.gz  (§14.3)
 #   dist/logcreel_<version>_darwin-arm64.tar.gz
@@ -31,6 +32,15 @@ v*)
     echo "scripts/package.sh: give the version without its v ($version)" >&2
     exit 2
     ;;
+esac
+
+# The .deb's control version (§14.2): the pre-release separator - written
+# ~, so that dpkg orders 1.0.0~rc1 before 1.0.0 (with -, dpkg reads rc1 as
+# a package revision and 1.0.0-rc1 as later than 1.0.0). A version without
+# a pre-release part is unchanged. The file names keep the release version.
+case $version in
+*-*) deb_version=${version%%-*}~${version#*-} ;;
+*) deb_version=$version ;;
 esac
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -86,8 +96,8 @@ run "logcreel-package-go-$suffix" -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false -e
         done'
 
 for arch in amd64 arm64; do
-    echo "== logcreel_${version}_$arch.deb ($nfpm_image)"
-    run "logcreel-package-nfpm-$arch-$suffix" -e VERSION="$version" -e ARCH="$arch" \
+    echo "== logcreel_${version}_$arch.deb ($nfpm_image), control version $deb_version"
+    run "logcreel-package-nfpm-$arch-$suffix" -e DEB_VERSION="$deb_version" -e ARCH="$arch" \
         -v "$repo/dist/build/linux-$arch:/binary:ro" \
         "$nfpm_image" package --config packaging/nfpm.yaml --packager deb \
         --target "dist/logcreel_${version}_$arch.deb"

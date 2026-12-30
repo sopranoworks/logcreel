@@ -8,10 +8,13 @@
 # LOGCREEL_TCP_PORT and LOGCREEL_MCP_PORT to free ports chosen here (never
 # 9514/9515, which a LogCreel on the host may hold). The Go test of this
 # directory, run in a throwaway golang container, sends a line to the
-# host's TCP port and reads it through the host's MCP URL, both at
-# host.docker.internal. docker compose down -v then removes the
-# containers, the network and the volume; the image built is left and
-# listed.
+# host's TCP port and reads it through the host's MCP URL. compose.yaml
+# publishes them on the host's 127.0.0.1 only, which the client reaches
+# by the Docker in use, as docker info names its operating system: on
+# Docker Desktop at host.docker.internal; otherwise (Docker Engine on
+# Linux) from the host's network, --network host, at 127.0.0.1.
+# docker compose down -v then removes the containers, the network and
+# the volume; the image built is left and listed.
 #
 #   LOGCREEL_E2E_GO_IMAGE   default golang:1.26
 set -eu
@@ -72,11 +75,23 @@ until compose logs logcreel 2>&1 | grep -q "receiving logs"; do
 done
 compose logs logcreel
 
+docker_os=$(docker info --format '{{.OperatingSystem}}')
+case $docker_os in
+"Docker Desktop"*)
+    host=host.docker.internal
+    set --
+    ;;
+*)
+    host=127.0.0.1
+    set -- --network host
+    ;;
+esac
 echo "== a line to 127.0.0.1:$LOGCREEL_TCP_PORT, read at http://127.0.0.1:$LOGCREEL_MCP_PORT/mcp ($go_image)"
-client_id=$(docker run -d --name "$client" -v "$repo:/repo:ro" -w /repo \
+echo "docker: $docker_os; the client reaches them at $host $*"
+client_id=$(docker run -d --name "$client" "$@" -v "$repo:/repo:ro" -w /repo \
     -e GOFLAGS=-buildvcs=false \
-    -e LOGCREEL_E2E_TCP_ADDR="host.docker.internal:$LOGCREEL_TCP_PORT" \
-    -e LOGCREEL_E2E_MCP_URL="http://host.docker.internal:$LOGCREEL_MCP_PORT/mcp" \
+    -e LOGCREEL_E2E_TCP_ADDR="$host:$LOGCREEL_TCP_PORT" \
+    -e LOGCREEL_E2E_MCP_URL="http://$host:$LOGCREEL_MCP_PORT/mcp" \
     "$go_image" sleep 3600)
 echo "client container id: $client_id"
 docker exec "$client" go test -tags docker -count=1 -v ./test/docker/

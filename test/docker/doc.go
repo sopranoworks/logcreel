@@ -7,5 +7,6 @@
 //
 // The Go test in this directory is built with the tag "docker" and is run
 // by that script in a golang container, which reaches the host's ports at
-// host.docker.internal.
+// host.docker.internal on Docker Desktop and at 127.0.0.1 from the host's
+// network on Docker Engine on Linux.
 package dockertest

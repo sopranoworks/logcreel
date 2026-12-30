@@ -1,11 +1,13 @@
 # The logcreel .deb (specification §14.2), built by scripts/package.sh with
-# nfpm, which gives VERSION and ARCH (amd64, arm64) in the environment and
-# mounts the binary of that architecture at /binary/logcreel.
+# nfpm, which gives DEB_VERSION and ARCH (amd64, arm64) in the environment
+# and mounts the binary of that architecture at /binary/logcreel.
 name: logcreel
 arch: ${ARCH}
 platform: linux
-version: ${VERSION}
-# The version is the release's as given (1.0.0-rc1), not rewritten.
+version: ${DEB_VERSION}
+# The control version is the release version with its pre-release
+# separator written ~ (1.0.0~rc1 for 1.0.0-rc1), so that dpkg orders it
+# before 1.0.0; scripts/package.sh computes it. nfpm takes it as given.
 version_schema: none
 section: devel
 priority: optional
