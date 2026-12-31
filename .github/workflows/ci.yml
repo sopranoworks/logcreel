@@ -1,0 +1,23 @@
+# CI (specification §14.6): scripts/ci.sh, the same script as a local run
+# on git archive of a commit, on the checked-out tree. It publishes,
+# pushes and uploads nothing.
+name: ci
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: scripts/ci.sh
+        run: sh scripts/ci.sh "$GITHUB_WORKSPACE"

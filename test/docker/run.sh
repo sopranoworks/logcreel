@@ -1,10 +1,12 @@
 #!/bin/sh
 # The test of the Dockerfile and compose.yaml (specification §14.4).
 #
-#   sh test/docker/run.sh
+#   sh test/docker/run.sh [--no-cache]
 #
 # docker compose, with a project name of its own, builds the image from
-# the Dockerfile and starts LogCreel with the host ports set by
+# the Dockerfile (with --no-cache, without Docker's build cache, as
+# scripts/ci.sh runs it: docker compose build --no-cache, then up -d) and
+# starts LogCreel with the host ports set by
 # LOGCREEL_TCP_PORT and LOGCREEL_MCP_PORT to free ports chosen here (never
 # 9514/9515, which a LogCreel on the host may hold). The Go test of this
 # directory, run in a throwaway golang container, sends a line to the
@@ -19,6 +21,15 @@
 #   LOGCREEL_E2E_GO_IMAGE   default golang:1.26
 set -eu
 
+no_cache=""
+case $# in
+0) ;;
+1)
+    [ "$1" = --no-cache ] || { echo "usage: sh test/docker/run.sh [--no-cache]" >&2; exit 2; }
+    no_cache=1
+    ;;
+*) echo "usage: sh test/docker/run.sh [--no-cache]" >&2; exit 2 ;;
+esac
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 go_image=${LOGCREEL_E2E_GO_IMAGE:-golang:1.26}
 suffix=$$-$(date +%s)
@@ -58,8 +69,15 @@ while [ "$LOGCREEL_MCP_PORT" = "$LOGCREEL_TCP_PORT" ]; do LOGCREEL_MCP_PORT=$(fr
 export LOGCREEL_TCP_PORT LOGCREEL_MCP_PORT
 echo "project $project; LOGCREEL_TCP_PORT=$LOGCREEL_TCP_PORT LOGCREEL_MCP_PORT=$LOGCREEL_MCP_PORT"
 
-echo "== docker compose up -d --build"
-compose up -d --build 2>&1
+if [ -n "$no_cache" ]; then
+    echo "== docker compose build --no-cache"
+    compose build --no-cache 2>&1
+    echo "== docker compose up -d"
+    compose up -d 2>&1
+else
+    echo "== docker compose up -d --build"
+    compose up -d --build 2>&1
+fi
 compose ps
 for c in $(compose ps -q); do echo "container id: $c"; done
 image=$(docker inspect --format '{{.Image}}' "$(compose ps -q logcreel)")

@@ -246,9 +246,13 @@ dist/SHA256SUMS
 ```
 
 A GitHub Actions workflow (`.github/workflows/release.yml`), run when a
-tag `v*` is pushed, runs the same script with the tag's version (the tag
-without its `v`) and attaches these five files to that tag's GitHub
-Release. If the tag has no Release, it creates one titled the tag, a
+tag `v*` is pushed, first checks that CI (`ci.yml`, see [CI](#ci))
+succeeded on the tagged commit (`scripts/release-check-ci.sh`, which
+only reads the GitHub API); if it did not, the workflow fails, naming
+the commit and what it found, before building or creating anything.
+It then runs the same script with the tag's version (the tag without
+its `v`) and attaches these five files to that tag's GitHub Release
+(`scripts/release-upload.sh`). If the tag has no Release, it creates one titled the tag, a
 pre-release when the version has a pre-release part (`1.0.0-rc1`), so
 that GitHub does not show an rc as the latest release. If the Release
 exists, the files are added to it; a file of the same name already
@@ -256,6 +260,33 @@ attached is never replaced: the workflow fails, naming it, before
 uploading any. It pushes, tags and publishes nothing else. The same command
 run locally builds the same files, so they can be checked before a tag
 exists.
+
+What is built comes from the tag; what talks to GitHub comes from the
+workflow's own commit. The packages are built from the tag's tree, with
+the tag's `scripts/package.sh` and packaging files. The CI check and the
+upload (`scripts/release-check-ci.sh`, `scripts/release-upload.sh`) are
+run from a second checkout, of the commit the workflow runs from: the
+tag when the tag is pushed, `main`'s head when the workflow is run by
+hand.
+
+### Releasing a version
+
+1. Push `main`.
+2. Wait for `ci.yml` to pass on that commit.
+3. Run `scripts/ci.sh` locally on `git archive` of that commit (see
+   [CI](#ci)).
+4. Push the tag `v<version>` on that commit.
+
+If the release run fails after the tag is pushed, run it again for the
+same tag by hand: Actions, `release`, Run workflow, with the tag as
+input (`workflow_dispatch`). The workflow checks out that tag and does
+the same. Run by hand from `main`, it takes from `main` the workflow
+file, `scripts/release-check-ci.sh` and `scripts/release-upload.sh`, and
+from the tag the source, `scripts/package.sh` and the packaging files.
+So if the failure was on GitHub's side (the workflow or one of those two
+scripts), fix it on `main` first, and the hand run uses the fix. The
+tag and the version stay: a version is never changed because a release
+run failed.
 
 ## Configuration
 
@@ -833,8 +864,53 @@ compose` under a project name of its own, on free host ports, sends a
 line and reads it back over MCP (from a container that reaches the host's
 loopback at `host.docker.internal` on Docker Desktop, from the host's
 network on Docker Engine on Linux), and takes everything down with `docker
-compose down -v`; the image it built is left. Every container the
+compose down -v`; the image it built is left (`sh test/docker/run.sh
+--no-cache` builds it without Docker's build cache). Every container the
 scripts start is removed when they end.
+
+## CI
+
+`scripts/ci.sh` is the whole of CI. Given a source tree, it runs, each
+in new containers of the images the tests use, with no Go module or
+build cache mounted or kept and no Docker build cache:
+
+1. `go vet ./...` and `go vet -tags <tag>` of each build-tagged test
+   package (`log4j2`, `logback`, `docker`, `package`, `throughput`), and
+   `actionlint` v1.7.12 (`go run` in the `golang` image) on the
+   workflow files `ci.yml` and `release.yml`, so that an error in a
+   workflow is caught by CI and by a local run, not by the first tag.
+   actionlint finds workflows only in a git repository, and a tree made
+   by `git archive` is not one (the runner's checkout is), so it runs in
+   a copy of the tree made a git repository (`git init`) inside its
+   container; nothing is written to the tree;
+2. `go test -race -count=1 ./...`;
+3. `scripts/package.sh 0.0.0-ci`;
+4. `scripts/release-upload.sh` and `scripts/release-check-ci.sh` against
+   a stub `gh` (`scripts/ci/release-cases.sh`), which reaches nothing;
+5. `test/package/run.sh` and `test/docker/run.sh --no-cache`;
+6. `test/log4j2/run.sh` and `test/logback/run.sh`.
+
+It stops at the first step that fails, naming it, and prints each
+step's time and the total. It needs only Docker and a POSIX shell.
+
+GitHub Actions runs it (`.github/workflows/ci.yml`) on every push to
+`main` and every pull request, on `ubuntu-latest`, within 20 minutes.
+It publishes, pushes and uploads nothing.
+
+Locally, run it on a tree made by `git archive` of a commit into a new
+directory, not on the working tree, so that nothing untracked, ignored
+or cached there can make it pass:
+
+```sh
+mkdir /tmp/logcreel-ci
+git archive HEAD | tar -x -C /tmp/logcreel-ci
+sh scripts/ci.sh /tmp/logcreel-ci
+```
+
+It writes only under that directory (`dist/`). What passes this way is
+what the runner runs; the two differ only in their Docker (Docker
+Desktop's containers reach the host's ports at `host.docker.internal`,
+the runner's from the host's network).
 
 ## Throughput
 

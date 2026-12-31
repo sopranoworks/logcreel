@@ -1,59 +1,72 @@
-# The release artifacts (specification §14.5): when a tag v* is pushed,
-# scripts/package.sh builds them with the tag's version, and they are
-# attached to that tag's GitHub Release. Nothing else is pushed, tagged or
-# published; whether and when a tag is pushed is the operator's.
+# The release artifacts (specification §14.5, §14.6): for a tag v*, pushed
+# or given by hand, scripts/package.sh builds them with the tag's version,
+# and scripts/release-upload.sh attaches them to that tag's GitHub Release,
+# but only when ci.yml has succeeded on the tagged commit
+# (scripts/release-check-ci.sh, which reads the GitHub API and nothing
+# more). Nothing else is pushed, tagged or published; whether and when a
+# tag is pushed is the operator's.
+#
+# What is built comes from the tag; what talks to GitHub comes from the
+# workflow's own ref. The packages are built from the tag's tree, checked
+# out at the workspace root, with the tag's scripts/package.sh and
+# packaging files. The CI check and the upload are run from release-tools/,
+# a checkout of the commit the workflow runs from (github.sha): the tag
+# when the tag is pushed, main's head when run by hand.
+#
+# A release whose run failed after the tag was pushed is run again for
+# the same tag by hand (Actions, release, Run workflow, the tag), with this
+# workflow, scripts/release-check-ci.sh and scripts/release-upload.sh fixed
+# on main if the failure was theirs: the version is never changed because
+# a release run failed.
 name: release
 
 on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "An existing tag v* to release again"
+        required: true
+        type: string
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
   release:
     runs-on: ubuntu-latest
+    env:
+      # The pushed tag, or the one given by hand.
+      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
     steps:
+      # The tag's tree: the source, scripts/package.sh and the packaging
+      # files. Fails at once when no such tag exists.
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+
+      # The workflow's own commit: the CI check and the upload scripts.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: release-tools
+
+      # The tag is v*, and ci.yml succeeded on its commit; otherwise this
+      # fails, saying which commit and what was found, before anything is
+      # built or created.
+      - name: CI passed on the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sh release-tools/scripts/release-check-ci.sh "$TAG" "$(git rev-parse HEAD)"
 
       - name: Build the packages
-        run: sh scripts/package.sh "${GITHUB_REF_NAME#v}"
+        run: sh scripts/package.sh "${TAG#v}"
 
-      # If the tag has no Release, it is created, titled the tag, and
-      # marked a pre-release when the version has a pre-release part
-      # (1.0.0-rc1), so that GitHub does not show it as the latest. If it
-      # has one, the files are added to it; an attached file is never
-      # replaced (no --clobber, which deletes it): when one of the same
-      # name is attached, the step fails naming it, before uploading any.
+      # Run at the workspace root, where dist/ is.
       - name: Attach them to the tag's release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          tag="$GITHUB_REF_NAME"
-          v="${tag#v}"
-          set -- "dist/logcreel_${v}_amd64.deb" "dist/logcreel_${v}_arm64.deb" \
-            "dist/logcreel_${v}_darwin-amd64.tar.gz" "dist/logcreel_${v}_darwin-arm64.tar.gz" \
-            dist/SHA256SUMS
-          if gh release view "$tag" >/dev/null 2>&1; then
-            attached=$(gh release view "$tag" --json assets --jq '.assets[].name')
-            clash=""
-            for f in "$@"; do
-              name=$(basename "$f")
-              if printf '%s\n' "$attached" | grep -Fqx -- "$name"; then
-                clash="$clash $name"
-              fi
-            done
-            if [ -n "$clash" ]; then
-              echo "::error::the release $tag already has these files attached:$clash; an attached file is never replaced" >&2
-              exit 1
-            fi
-            gh release upload "$tag" "$@"
-          else
-            case "$v" in
-              *-*) prerelease=--prerelease ;;
-              *) prerelease= ;;
-            esac
-            gh release create "$tag" --verify-tag --title "$tag" $prerelease "$@"
-          fi
+        run: sh release-tools/scripts/release-upload.sh "$TAG"
